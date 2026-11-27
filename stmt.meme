@@ -486,6 +486,17 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
                     append stmt_node to statements
                     set idx to idx + 1
 
+        # 20. delete file <path>
+        else if tok.value == "delete":
+            if num_toks > 2 and l_tokens[1].value == "file":
+                set is_handled to true
+                define p_res: ParseExprResult as parse_expr(l_tokens, 2, num_toks)
+                define ch_list: List<Node> as empty List<Node>
+                append p_res.node to ch_list
+                define stmt_node: Node as make_node("delete-file", "", stmt_line, optional p_res.node, ch_list)
+                append stmt_node to statements
+                set idx to idx + 1
+
         # Opaque fallback
         if not is_handled:
             define raw: String as tokens_to_string(l_tokens, 0, num_toks)

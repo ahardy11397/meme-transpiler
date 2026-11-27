@@ -538,6 +538,13 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
                             append d_res.node to ch_list
                             set prim_node to make_block("builtin", "read_json_file: " + t_str, tok.line, ch_list)
                             set cur_pos to d_res.next_pos
+                        else if as_pos != -1:
+                            define p_res: ParseExprResult as parse_expr(tokens, cur_pos + 3, as_pos)
+                            define t_str: String as type_tokens_to_string(tokens, as_pos + 1, end_pos)
+                            define ch_list: List<Node> as empty List<Node>
+                            append p_res.node to ch_list
+                            set prim_node to make_block("builtin", "read_json_file: " + t_str, tok.line, ch_list)
+                            set cur_pos to end_pos
                 else if cur_pos + 1 < end_pos:
                     define type_val: String as tokens[cur_pos + 1].value
                     set prim_node to make_leaf("builtin", "read " + type_val, tok.line)

@@ -1,0 +1,60 @@
+# 02_oracle_structural_test.meme - Structural verification of real programs
+use ../../ast
+use ../../lexer
+use ../../expr
+use ../../stmt
+use ../../checker
+use ../../transpile
+
+test oracle_structural_examples:
+    create directory "tests/tmp"
+
+    # 1. Hello World
+    define s_hello: String as read string from file "/mnt/ssd/projects/meme/examples/hello.meme"
+    write file "tests/tmp/hello.meme" with s_hello
+    define r_hello: TranspileResult as transpile_file_to_result("tests/tmp/hello.meme")
+    assert length of string r_hello.error == 0
+    assert r_hello.python_source contains "def main() -> None:"
+    assert r_hello.python_source contains "_meme_builtins.print(_meme_fmt(\"Hello, World!\"))"
+
+    # 2. FizzBuzz
+    define s_fb: String as read string from file "/mnt/ssd/projects/meme/examples/fizzbuzz.meme"
+    write file "tests/tmp/fizzbuzz.meme" with s_fb
+    define r_fb: TranspileResult as transpile_file_to_result("tests/tmp/fizzbuzz.meme")
+    assert length of string r_fb.error == 0
+    assert r_fb.python_source contains "def is_divisible(n, d):"
+    assert r_fb.python_source contains "for i in _meme_builtins.range(1, (20) + 1):"
+
+    # 3. 538 Recursive Optional Record
+    define s_538: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/538_recursive_optional.meme"
+    write file "tests/tmp/538_recursive_optional.meme" with s_538
+    define r_538: TranspileResult as transpile_file_to_result("tests/tmp/538_recursive_optional.meme")
+    assert length of string r_538.error == 0
+    assert r_538.python_source contains "class Node:"
+    assert r_538.python_source contains "def count_nodes(n):"
+    assert r_538.python_source contains "def root_name(n):"
+
+    # 4. 512 CLI Argument Router
+    define s_512: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/512_cli_argument_router.meme"
+    write file "tests/tmp/512_cli_argument_router.meme" with s_512
+    define r_512: TranspileResult as transpile_file_to_result("tests/tmp/512_cli_argument_router.meme")
+    assert length of string r_512.error == 0
+    assert r_512.python_source contains "class CliInvocation:"
+    assert r_512.python_source contains "def parse_cli(argc):"
+    assert r_512.python_source contains "_meme_builtins.len(_meme_sys.argv)"
+    assert r_512.python_source contains "_meme_arg_at(0)"
+
+    # 5. 541 SHA256
+    define s_541: String as read string from file "/mnt/ssd/projects/meme/projects/meme-parser/examples/541_sha256.meme"
+    write file "tests/tmp/541_sha256.meme" with s_541
+    define r_541: TranspileResult as transpile_file_to_result("tests/tmp/541_sha256.meme")
+    assert length of string r_541.error == 0
+    assert r_541.python_source contains "_hashlib.sha256((\"\").encode('utf-8')).hexdigest()"
+    assert r_541.python_source contains "_hashlib.sha256((\"abc\").encode('utf-8')).hexdigest()"
+
+    # Clean up fixtures in tests/tmp
+    delete file "tests/tmp/hello.meme"
+    delete file "tests/tmp/fizzbuzz.meme"
+    delete file "tests/tmp/538_recursive_optional.meme"
+    delete file "tests/tmp/512_cli_argument_router.meme"
+    delete file "tests/tmp/541_sha256.meme"
