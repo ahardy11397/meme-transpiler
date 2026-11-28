@@ -192,6 +192,12 @@ function get_prelude() -> List<String>:
     append "        raise _meme_builtins.SystemExit(1)" to lines
     append "    lst.pop(_i)" to lines
     append "" to lines
+    append "def _meme_list_remove_last(lst: list) -> None:" to lines
+    append "    if not lst:" to lines
+    append "        _meme_builtins.print('Error: list index out of range')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    lst.pop()" to lines
+    append "" to lines
     append "def _meme_resolve_path(path: str) -> str:" to lines
     append "    _p = path.strip()" to lines
     append "    if _meme_os.path.exists(_p) or _meme_os.path.isabs(_p):" to lines
@@ -748,6 +754,10 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
             return ExprResult(code="(" + l_res.code + " and " + r_res.code + ")", inferred_type="Bool", error="", error_line=0)
         if op == "or":
             return ExprResult(code="(" + l_res.code + " or " + r_res.code + ")", inferred_type="Bool", error="", error_line=0)
+        if op == "starts with":
+            return ExprResult(code="(" + l_res.code + ".startswith(" + r_res.code + "))", inferred_type="Bool", error="", error_line=0)
+        if op == "ends with":
+            return ExprResult(code="(" + l_res.code + ".strip().lower().endswith(" + r_res.code + ".lower()))", inferred_type="Bool", error="", error_line=0)
 
         define res_t: String as "unknown"
         if op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">=":
@@ -846,6 +856,43 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
             return ExprResult(code="_meme_parse_float(_meme_read_line(\"\"))", inferred_type="Float", error="", error_line=0)
         if bname == "read Bool":
             return ExprResult(code="(_meme_read_line(\"\").strip().lower() in ('true', '1', 'yes'))", inferred_type="Bool", error="", error_line=0)
+        if bname == "trim":
+            if expr.child is nothing:
+                return ExprResult(code="\"\"", inferred_type="String", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            return ExprResult(code=t_res.code + ".strip()", inferred_type="String", error="", error_line=0)
+        if bname == "split":
+            if length of expr.children < 2:
+                return ExprResult(code="[]", inferred_type="List<String>", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(expr.children[0], symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            define s_res: ExprResult as transpile_expr(expr.children[1], symbols, records, functions)
+            if length of string s_res.error > 0:
+                return s_res
+            return ExprResult(code="_meme_str_split(" + t_res.code + ", " + s_res.code + ")", inferred_type="List<String>", error="", error_line=0)
+        if bname == "join":
+            if length of expr.children < 2:
+                return ExprResult(code="\"\"", inferred_type="String", error="", error_line=0)
+            define i_res: ExprResult as transpile_expr(expr.children[0], symbols, records, functions)
+            if length of string i_res.error > 0:
+                return i_res
+            define s_res: ExprResult as transpile_expr(expr.children[1], symbols, records, functions)
+            if length of string s_res.error > 0:
+                return s_res
+            return ExprResult(code="(" + s_res.code + ").join(" + i_res.code + ")", inferred_type="String", error="", error_line=0)
+        if bname == "format_decimals":
+            if length of expr.children < 2:
+                return ExprResult(code="\"\"", inferred_type="String", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(expr.children[0], symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            define d_res: ExprResult as transpile_expr(expr.children[1], symbols, records, functions)
+            if length of string d_res.error > 0:
+                return d_res
+            return ExprResult(code="_meme_format_float(" + t_res.code + ", " + d_res.code + ")", inferred_type="String", error="", error_line=0)
         if bname starts with "read_json_record: ":
             define rname: String as slice bname from 18 to length of string bname
             if length of expr.children > 0:
@@ -1103,7 +1150,10 @@ function transpile_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<Reco
         if sym_t starts with "Set<" or raw_t starts with "set ":
             append pad + py_ident(tgt) + ".discard(" + val_code + ")" to out_lines
         else:
-            append pad + "_meme_list_remove(" + py_ident(tgt) + ", " + val_code + ")" to out_lines
+            if stmt.child is nothing:
+                append pad + "_meme_list_remove_last(" + py_ident(tgt) + ")" to out_lines
+            else:
+                append pad + "_meme_list_remove(" + py_ident(tgt) + ", " + val_code + ")" to out_lines
         return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
 
     if skind == "print":
@@ -1339,8 +1389,8 @@ function transpile_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<Reco
             define ch: String as char at i of stmt.value
             if ch != " ":
                 set mod_str to mod_str + ch
-        if mod_str starts with ".." or mod_str contains "../" or mod_str starts with "/":
-            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="construct 'parent-relative use' is outside the transpiler subset", error_line=stmt.line)
+        if mod_str starts with "/":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="construct 'absolute use' is outside the transpiler subset", error_line=stmt.line)
         append mod_str to out_mods
         return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
 
@@ -1370,8 +1420,8 @@ function transpile_file_to_result(path: String) -> TranspileResult:
                 define ch: String as char at i of s.value
                 if ch != " ":
                     set m_name to m_name + ch
-            if m_name starts with ".." or m_name contains "../" or m_name starts with "/":
-                return TranspileResult(python_source="", used_modules=empty List<String>, error="construct 'parent-relative use' is outside the transpiler subset", error_line=s.line)
+            if m_name starts with "/":
+                return TranspileResult(python_source="", used_modules=empty List<String>, error="construct 'absolute use' is outside the transpiler subset", error_line=s.line)
 
     define v_res: VerifyResult as verify_file(path)
     if length of v_res.errors > 0:
@@ -1394,10 +1444,10 @@ function transpile_file_to_result(path: String) -> TranspileResult:
                 define ch: String as char at i of s.value
                 if ch != " ":
                     set m_name to m_name + ch
-            if m_name starts with ".." or m_name contains "../" or m_name starts with "/":
-                return TranspileResult(python_source="", used_modules=empty List<String>, error="construct 'parent-relative use' is outside the transpiler subset", error_line=s.line)
+            if m_name starts with "/":
+                return TranspileResult(python_source="", used_modules=empty List<String>, error="construct 'absolute use' is outside the transpiler subset", error_line=s.line)
             append m_name to used_modules
-            define m_path: String as parent_dir + "/" + m_name + ".meme"
+            define m_path: String as resolve_module_path(parent_dir, m_name)
             define m_node_opt: Optional<Node> as parse_file(m_path)
             if m_node_opt is not nothing:
                 define m_root: Node as value of m_node_opt
@@ -1477,7 +1527,7 @@ function transpile_file_to_result(path: String) -> TranspileResult:
     for each s in root.children:
         if s.kind == "use":
             define m_name: String as s.value
-            define m_path: String as parent_dir + "/" + m_name + ".meme"
+            define m_path: String as resolve_module_path(parent_dir, m_name)
             define m_node_opt: Optional<Node> as parse_file(m_path)
             if m_node_opt is not nothing:
                 define m_root: Node as value of m_node_opt
