@@ -179,6 +179,16 @@ function get_prelude() -> List<String>:
     append "        _meme_builtins.print(f'Error parsing integer: {s}')" to lines
     append "        raise _meme_builtins.SystemExit(1)" to lines
     append "" to lines
+    append "def _meme_parse_int_or_else(s: str, default_fn) -> int:" to lines
+    append "    ts = s.strip()" to lines
+    append "    try:" to lines
+    append "        v = _meme_builtins.int(ts)" to lines
+    append "        if v < -9223372036854775808 or v > 9223372036854775807:" to lines
+    append "            return default_fn()" to lines
+    append "        return v" to lines
+    append "    except _meme_builtins.ValueError:" to lines
+    append "        return default_fn()" to lines
+    append "" to lines
     append "def _meme_parse_float(s: str) -> float:" to lines
     append "    try:" to lines
     append "        return _meme_builtins.float(s.strip())" to lines
@@ -738,6 +748,11 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
                 return ExprResult(code="_meme_int_mod(" + l_res.code + ", " + r_res.code + ")", inferred_type="Int", error="", error_line=0)
             return ExprResult(code="_meme_math.fmod(" + l_res.code + ", " + r_res.code + ")", inferred_type="Float", error="", error_line=0)
         if op == "or else":
+            if expr.children[0].kind == "builtin" and expr.children[0].value == "parse_int" and expr.children[0].child is not nothing:
+                define s_res: ExprResult as transpile_expr(value of expr.children[0].child, symbols, records, functions)
+                if length of string s_res.error > 0:
+                    return s_res
+                return ExprResult(code="_meme_parse_int_or_else(" + s_res.code + ", lambda: " + r_res.code + ")", inferred_type="Int", error="", error_line=0)
             define opt_elem: String as element_type_of(lt)
             if opt_elem == "":
                 set opt_elem to rt
@@ -749,6 +764,8 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
                 set or_left to inner_l.code
             return ExprResult(code="_meme_unwrap_or_else(" + or_left + ", lambda: " + r_res.code + ")", inferred_type=opt_elem, error="", error_line=0)
         if op == "contains":
+            if lt starts with "List<":
+                return ExprResult(code="False", inferred_type="Bool", error="contains requires String, Set, or Map, got " + lt, error_line=expr.line)
             return ExprResult(code="(" + r_res.code + " in " + l_res.code + ")", inferred_type="Bool", error="", error_line=0)
         if op == "and":
             return ExprResult(code="(" + l_res.code + " and " + r_res.code + ")", inferred_type="Bool", error="", error_line=0)
@@ -863,6 +880,61 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
             if length of string t_res.error > 0:
                 return t_res
             return ExprResult(code=t_res.code + ".strip()", inferred_type="String", error="", error_line=0)
+        if bname == "upper":
+            if expr.child is nothing:
+                return ExprResult(code="\"\"", inferred_type="String", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            return ExprResult(code="(" + t_res.code + ").upper()", inferred_type="String", error="", error_line=0)
+        if bname == "lower":
+            if expr.child is nothing:
+                return ExprResult(code="\"\"", inferred_type="String", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            return ExprResult(code="(" + t_res.code + ").lower()", inferred_type="String", error="", error_line=0)
+        if bname == "replace":
+            if length of expr.children < 3:
+                return ExprResult(code="\"\"", inferred_type="String", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(expr.children[0], symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            define o_res: ExprResult as transpile_expr(expr.children[1], symbols, records, functions)
+            if length of string o_res.error > 0:
+                return o_res
+            define n_res: ExprResult as transpile_expr(expr.children[2], symbols, records, functions)
+            if length of string n_res.error > 0:
+                return n_res
+            return ExprResult(code="(" + t_res.code + ").replace(" + o_res.code + ", " + n_res.code + ")", inferred_type="String", error="", error_line=0)
+        if bname == "number_of":
+            if expr.child is nothing:
+                return ExprResult(code="0", inferred_type="Int", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            return ExprResult(code="_meme_number_of(" + t_res.code + ")", inferred_type="Int", error="", error_line=0)
+        if bname == "character_of":
+            if expr.child is nothing:
+                return ExprResult(code="\"\"", inferred_type="String", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            return ExprResult(code="_meme_character_of(" + t_res.code + ")", inferred_type="String", error="", error_line=0)
+        if bname == "parse_int":
+            if expr.child is nothing:
+                return ExprResult(code="0", inferred_type="Int", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            return ExprResult(code="_meme_parse_int(" + t_res.code + ")", inferred_type="Int", error="", error_line=0)
+        if bname == "float_of":
+            if expr.child is nothing:
+                return ExprResult(code="0.0", inferred_type="Float", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            return ExprResult(code="_meme_builtins.float(" + t_res.code + ")", inferred_type="Float", error="", error_line=0)
         if bname == "split":
             if length of expr.children < 2:
                 return ExprResult(code="[]", inferred_type="List<String>", error="", error_line=0)
@@ -1128,6 +1200,30 @@ function transpile_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<Reco
             append pad + py_ident(tgt) + ".add(" + val_code + ")" to out_lines
         else:
             append pad + py_ident(tgt) + " = (" + py_ident(tgt) + " + " + val_code + ")" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "subtract" or skind == "multiply" or skind == "divide":
+        define tgt: String as trim stmt.value
+        define val_code: String as "0"
+        if stmt.child is not nothing:
+            define e_res: ExprResult as transpile_expr(value of stmt.child, symbols, records, functions)
+            if length of string e_res.error > 0:
+                return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=e_res.error, error_line=e_res.error_line)
+            set val_code to e_res.code
+        define opt_t: Optional<String> as lookup_symbol(symbols, tgt)
+        define sym_t: String as "Int"
+        if opt_t is not nothing:
+            set sym_t to value of opt_t
+        define py_tgt: String as py_ident(tgt)
+        if skind == "divide" and sym_t == "Int":
+            append pad + py_tgt + " = _meme_int_div(" + py_tgt + ", " + val_code + ")" to out_lines
+        else:
+            define op_sym: String as "-"
+            if skind == "multiply":
+                set op_sym to "*"
+            else if skind == "divide":
+                set op_sym to "/"
+            append pad + py_tgt + " = (" + py_tgt + " " + op_sym + " " + val_code + ")" to out_lines
         return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
 
     if skind == "remove":
