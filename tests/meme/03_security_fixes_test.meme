@@ -1,0 +1,54 @@
+# 03_security_fixes_test.meme - Security regression tests for Python transpiler
+use ../../ast
+use ../../lexer
+use ../../expr
+use ../../stmt
+use ../../checker
+use ../../transpile
+
+test transpiler_security_regressions:
+    create directory "tests/tmp"
+
+    # 1. delete-file inside an if block uses dynamic pad, not hardcoded 4 spaces
+    define prog_del: String as "if true:\n    delete file \"x.txt\"\n"
+    write file "tests/tmp/sec_del.meme" with prog_del
+    define res_del: TranspileResult as transpile_file_to_result("tests/tmp/sec_del.meme")
+    assert length of string res_del.error == 0
+    assert res_del.python_source contains "        _meme_delete_file(\"x.txt\")"
+
+    # 2. _meme_* record name uses py_ident so it does not clobber runtime helpers
+    define prog_rec: String as "record _meme_write_file:\n    pass: Int\ndefine r: _meme_write_file as _meme_write_file(pass=1)\nprint r.pass\n"
+    write file "tests/tmp/sec_rec.meme" with prog_rec
+    define res_rec: TranspileResult as transpile_file_to_result("tests/tmp/sec_rec.meme")
+    assert length of string res_rec.error == 0
+    assert res_rec.python_source contains "class meme__meme_write_file:"
+    assert res_rec.python_source contains "meme_pass: object = None"
+    assert res_rec.python_source contains "def _meme_parse_record_meme__meme_write_file("
+
+    # 3. Code injection via read json list type / empty collection is rejected
+    define prog_inj1: String as "define x: List<Int> as read json file \"a.json\" as List<Bad')> or else []\n"
+    write file "tests/tmp/sec_inj1.meme" with prog_inj1
+    define chk1: VerifyResult as verify_file("tests/tmp/sec_inj1.meme")
+    assert length of chk1.errors > 0
+    define res_inj1: TranspileResult as transpile_file_to_result("tests/tmp/sec_inj1.meme")
+    assert length of string res_inj1.error > 0
+
+    define prog_inj2: String as "define x: List<Int> as empty List<Bad()>\n"
+    write file "tests/tmp/sec_inj2.meme" with prog_inj2
+    define chk2: VerifyResult as verify_file("tests/tmp/sec_inj2.meme")
+    assert length of chk2.errors > 0
+    define res_inj2: TranspileResult as transpile_file_to_result("tests/tmp/sec_inj2.meme")
+    assert length of string res_inj2.error > 0
+
+    # 4. Valid write/delete emit hardened helpers
+    define prog_io: String as "write file \"out.txt\" with \"hi\"\ndelete file \"out.txt\"\n"
+    write file "tests/tmp/sec_io.meme" with prog_io
+    define res_io: TranspileResult as transpile_file_to_result("tests/tmp/sec_io.meme")
+    assert length of string res_io.error == 0
+    assert res_io.python_source contains "O_NOFOLLOW"
+
+    delete file "tests/tmp/sec_del.meme"
+    delete file "tests/tmp/sec_rec.meme"
+    delete file "tests/tmp/sec_inj1.meme"
+    delete file "tests/tmp/sec_inj2.meme"
+    delete file "tests/tmp/sec_io.meme"
