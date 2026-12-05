@@ -357,6 +357,39 @@ function get_prelude() -> List<String>:
     append "    out.append('\"')" to lines
     append "    return ''.join(out)" to lines
     append "" to lines
+    append "def _meme_read_json_list(path: str, elem_type: str = 'Float'):" to lines
+    append "    try:" to lines
+    append "        with _meme_builtins.open(_meme_resolve_path(path), 'r', encoding='utf-8') as _f:" to lines
+    append "            _data = _meme_json.load(_f)" to lines
+    append "        if not _meme_builtins.isinstance(_data, _meme_builtins.list):" to lines
+    append "            raise _meme_builtins.ValueError('Expected JSON list')" to lines
+    append "        _out = []" to lines
+    append "        for _x in _data:" to lines
+    append "            if _x is None:" to lines
+    append "                raise _meme_builtins.ValueError('JSON null is not allowed')" to lines
+    append "            if elem_type == 'Int':" to lines
+    append "                if _meme_builtins.isinstance(_x, _meme_builtins.bool) or not _meme_builtins.isinstance(_x, _meme_builtins.int):" to lines
+    append "                    raise _meme_builtins.ValueError(f'Expected Int element, got {_x!r}')" to lines
+    append "                _out.append(_meme_builtins.int(_x))" to lines
+    append "            elif elem_type == 'Float':" to lines
+    append "                if _meme_builtins.isinstance(_x, _meme_builtins.bool) or not _meme_builtins.isinstance(_x, (_meme_builtins.int, _meme_builtins.float)):" to lines
+    append "                    raise _meme_builtins.ValueError(f'Expected Float element, got {_x!r}')" to lines
+    append "                _out.append(_meme_builtins.float(_x))" to lines
+    append "            elif elem_type == 'String':" to lines
+    append "                if not _meme_builtins.isinstance(_x, _meme_builtins.str):" to lines
+    append "                    raise _meme_builtins.ValueError(f'Expected String element, got {_x!r}')" to lines
+    append "                _out.append(_x)" to lines
+    append "            elif elem_type == 'Bool':" to lines
+    append "                if not _meme_builtins.isinstance(_x, _meme_builtins.bool):" to lines
+    append "                    raise _meme_builtins.ValueError(f'Expected Bool element, got {_x!r}')" to lines
+    append "                _out.append(_x)" to lines
+    append "            else:" to lines
+    append "                raise _meme_builtins.ValueError(f'Unsupported element type: {elem_type}')" to lines
+    append "        return _out" to lines
+    append "    except _meme_builtins.Exception as _e:" to lines
+    append "        _meme_builtins.print(f'Error reading JSON file: {_e}', file=_meme_sys.stderr)" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "" to lines
     append "def _meme_read_json_list_opt(path: str, elem_type: str = 'Float'):" to lines
     append "    _rp = _meme_resolve_path(path)" to lines
     append "    if not _meme_os.path.isfile(_rp): return None" to lines
@@ -635,6 +668,43 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
             set inferred to value of opt_t
         return ExprResult(code=py_ident(expr.value), inferred_type=inferred, error="", error_line=0)
 
+    if ekind == "map":
+        define n_entries: Int as length of expr.children
+        if n_entries == 0:
+            return ExprResult(code="", inferred_type="unknown", error="cannot infer types of empty map literal", error_line=expr.line)
+        define k_t: String as "unknown"
+        define v_t: String as "unknown"
+        define pair_strs: List<String> as empty List<String>
+        for each entry in expr.children:
+            if length of entry.children >= 2:
+                define kr: ExprResult as transpile_expr(entry.children[0], symbols, records, functions)
+                if length of string kr.error > 0:
+                    return kr
+                define vr: ExprResult as transpile_expr(entry.children[1], symbols, records, functions)
+                if length of string vr.error > 0:
+                    return vr
+                if k_t == "unknown":
+                    set k_t to kr.inferred_type
+                if v_t == "unknown":
+                    set v_t to vr.inferred_type
+                append kr.code + ": " + vr.code to pair_strs
+        return ExprResult(code="{" + join_comma(pair_strs) + "}", inferred_type="Map<" + k_t + ", " + v_t + ">", error="", error_line=0)
+
+    if ekind == "map_get_default":
+        if expr.child is nothing or length of expr.children < 2:
+            return ExprResult(code="", inferred_type="unknown", error="missing args in map_get_default", error_line=expr.line)
+        define tgt_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+        if length of string tgt_res.error > 0:
+            return tgt_res
+        define key_res: ExprResult as transpile_expr(expr.children[0], symbols, records, functions)
+        if length of string key_res.error > 0:
+            return key_res
+        define def_res: ExprResult as transpile_expr(expr.children[1], symbols, records, functions)
+        if length of string def_res.error > 0:
+            return def_res
+        define vt: String as map_val_type_of(tgt_res.inferred_type)
+        return ExprResult(code="(" + tgt_res.code + ".get(" + key_res.code + ", " + def_res.code + "))", inferred_type=vt, error="", error_line=0)
+
     if ekind == "list":
         define el_codes: List<String> as empty List<String>
         define elem_t: String as "unknown"
@@ -795,6 +865,13 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
                 if length of string s_res.error > 0:
                     return s_res
                 return ExprResult(code="_meme_parse_int_or_else(" + s_res.code + ", lambda: " + r_res.code + ")", inferred_type="Int", error="", error_line=0)
+            if expr.children[0].kind == "builtin" and expr.children[0].value == "read_file" and expr.children[0].child is not nothing:
+                define p_res: ExprResult as transpile_expr(value of expr.children[0].child, symbols, records, functions)
+                if length of string p_res.error > 0:
+                    return p_res
+                if expr.children[1].kind == "nothing" or r_res.code == "None" or rt == "nothing" or rt == "Optional<Void>":
+                    return ExprResult(code="_meme_read_file_string_opt(" + p_res.code + ")", inferred_type="Optional<String>", error="", error_line=0)
+                return ExprResult(code="_meme_unwrap_or_else(_meme_read_file_string_opt(" + p_res.code + "), lambda: " + r_res.code + ")", inferred_type="String", error="", error_line=0)
             define opt_elem: String as element_type_of(lt)
             if opt_elem == "":
                 set opt_elem to rt
@@ -805,6 +882,8 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
                     return inner_l
                 set or_left to inner_l.code
             return ExprResult(code="_meme_unwrap_or_else(" + or_left + ", lambda: " + r_res.code + ")", inferred_type=opt_elem, error="", error_line=0)
+        if op == "has key":
+            return ExprResult(code="(" + r_res.code + " in " + l_res.code + ")", inferred_type="Bool", error="", error_line=0)
         if op == "contains":
             if lt starts with "List<":
                 return ExprResult(code="False", inferred_type="Bool", error="contains requires String, Set, or Map, got " + lt, error_line=expr.line)
@@ -895,11 +974,11 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
             return ExprResult(code="_meme_arg_at(" + a_res.code + ")", inferred_type="String", error="", error_line=0)
         if bname == "read_file":
             if expr.child is nothing:
-                return ExprResult(code="None", inferred_type="Optional<String>", error="", error_line=0)
+                return ExprResult(code="\"\"", inferred_type="String", error="", error_line=0)
             define p_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
             if length of string p_res.error > 0:
                 return p_res
-            return ExprResult(code="_meme_read_file_string_opt(" + p_res.code + ")", inferred_type="Optional<String>", error="", error_line=0)
+            return ExprResult(code="_meme_read_file_string(" + p_res.code + ")", inferred_type="String", error="", error_line=0)
         if bname == "file_exists":
             if expr.child is nothing:
                 return ExprResult(code="False", inferred_type="Bool", error="", error_line=0)
@@ -1048,14 +1127,17 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
                 define p_res: ExprResult as transpile_expr(expr.children[0], symbols, records, functions)
                 if length of string p_res.error > 0:
                     return p_res
-                define c_code: String as "_meme_read_json_list_opt(" + p_res.code + ", " + escape_py_str(el_t) + ")"
                 if length of expr.children > 1:
+                    define c_code: String as "_meme_read_json_list_opt(" + p_res.code + ", " + escape_py_str(el_t) + ")"
+                    if expr.children[1].kind == "nothing":
+                        return ExprResult(code=c_code, inferred_type="Optional<" + tname + ">", error="", error_line=0)
                     define d_res: ExprResult as transpile_expr(expr.children[1], symbols, records, functions)
                     if length of string d_res.error > 0:
                         return d_res
                     if d_res.code != "None":
                         return ExprResult(code="((lambda _r: _r if _r is not None else " + d_res.code + ")(" + c_code + "))", inferred_type=tname, error="", error_line=0)
-                return ExprResult(code=c_code, inferred_type="Optional<" + tname + ">", error="", error_line=0)
+                    return ExprResult(code=c_code, inferred_type="Optional<" + tname + ">", error="", error_line=0)
+                return ExprResult(code="_meme_read_json_list(" + p_res.code + ", " + escape_py_str(el_t) + ")", inferred_type=tname, error="", error_line=0)
 
     if ekind == "opaque":
         return ExprResult(code="", inferred_type="unknown", error="construct 'opaque' is outside the transpiler subset", error_line=expr.line)
@@ -1528,6 +1610,96 @@ function transpile_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<Reco
                 append pad + "_meme_write_file(" + p_res.code + ", _meme_serialize_json_records_" + py_ident(rname) + "(" + e_res.code + "))" to out_lines
             else:
                 append pad + "_meme_write_file(" + p_res.code + ", _meme_serialize_json_record_" + py_ident(tgt_t) + "(" + e_res.code + "))" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "sort":
+        if stmt.child is nothing:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="missing target in sort", error_line=stmt.line)
+        define tgt: String as trim (value of stmt.child).value
+        define rev_s: String as "False"
+        if stmt.value == "descending":
+            set rev_s to "True"
+        append pad + py_ident(tgt) + ".sort(reverse=" + rev_s + ")" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "filter":
+        if stmt.child is nothing:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="missing predicate in filter", error_line=stmt.line)
+        define tgt: String as trim stmt.value
+        define opt_t: Optional<String> as lookup_symbol(symbols, tgt)
+        define el_t: String as "Int"
+        if opt_t is not nothing:
+            set el_t to element_type_of(value of opt_t)
+        define pred: Node as value of stmt.child
+        define iv: String as find_filter_item_var(pred, symbols)
+        if length of string iv == 0:
+            set iv to "item"
+        define pred_syms: List<VarSymbol> as symbols
+        append VarSymbol(name=iv, var_type=el_t, depth=indent + 1) to pred_syms
+        define p_res: ExprResult as transpile_expr(pred, pred_syms, records, functions)
+        if length of string p_res.error > 0:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=p_res.error, error_line=p_res.error_line)
+        define py_tgt: String as py_ident(tgt)
+        define py_iv: String as py_ident(iv)
+        append pad + py_tgt + " = [" + py_iv + " for " + py_iv + " in " + py_tgt + " if " + p_res.code + "]" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "match":
+        if stmt.child is nothing:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="missing target in match", error_line=stmt.line)
+        define tgt_res: ExprResult as transpile_expr(value of stmt.child, symbols, records, functions)
+        if length of string tgt_res.error > 0:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=tgt_res.error, error_line=tgt_res.error_line)
+        define m_var: String as "_meme_m_" + text of stmt.line
+        append pad + m_var + " = " + tgt_res.code to out_lines
+        define has_when: Bool as false
+        define when_idx: Int as 0
+        for each c in stmt.children:
+            if c.kind == "case" and c.value == "when" and c.child is not nothing:
+                set has_when to true
+                define cv_res: ExprResult as transpile_expr(value of c.child, symbols, records, functions)
+                if length of string cv_res.error > 0:
+                    return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=cv_res.error, error_line=cv_res.error_line)
+                define kw: String as "if"
+                if when_idx > 0:
+                    set kw to "elif"
+                append pad + kw + " " + m_var + " == " + cv_res.code + ":" to out_lines
+                define case_syms: List<VarSymbol> as symbols
+                if length of c.children == 0:
+                    append pad + "    pass" to out_lines
+                else:
+                    for each cs in c.children:
+                        define sub_res: StmtResult as transpile_stmt(cs, case_syms, out_recs, out_fns, indent + 1)
+                        if length of string sub_res.error > 0:
+                            return sub_res
+                        set case_syms to sub_res.new_symbols
+                        for each l in sub_res.lines:
+                            append l to out_lines
+                set when_idx to when_idx + 1
+        for each c in stmt.children:
+            if c.kind == "case" and c.value == "otherwise":
+                if has_when:
+                    append pad + "else:" to out_lines
+                    define def_syms: List<VarSymbol> as symbols
+                    if length of c.children == 0:
+                        append pad + "    pass" to out_lines
+                    else:
+                        for each cs in c.children:
+                            define sub_res: StmtResult as transpile_stmt(cs, def_syms, out_recs, out_fns, indent + 1)
+                            if length of string sub_res.error > 0:
+                                return sub_res
+                            set def_syms to sub_res.new_symbols
+                            for each l in sub_res.lines:
+                                append l to out_lines
+                else:
+                    define def_syms: List<VarSymbol> as symbols
+                    for each cs in c.children:
+                        define sub_res: StmtResult as transpile_stmt(cs, def_syms, out_recs, out_fns, indent)
+                        if length of string sub_res.error > 0:
+                            return sub_res
+                        set def_syms to sub_res.new_symbols
+                        for each l in sub_res.lines:
+                            append l to out_lines
         return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
 
     if skind == "use":

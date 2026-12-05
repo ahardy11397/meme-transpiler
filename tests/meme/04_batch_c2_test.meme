@@ -1,0 +1,51 @@
+# 04_batch_c2_test.meme - Batch C2 regression tests for Python transpiler
+use ../../ast
+use ../../lexer
+use ../../expr
+use ../../stmt
+use ../../checker
+use ../../transpile
+
+test batch_c2_codegen_and_checks:
+    create directory "tests/tmp"
+
+    # 1. Maps, map_get_default, has key, Map param, sort, filter, match, file/json reads
+    define prog_ok: String as "function sum_map(m: Map<String, Int>) -> Int:\n    define s: Int as 0\n    for each k in m:\n        set s to s + m[k]\n    return s\nfunction classify(x: Int) -> String:\n    match x:\n        when -1:\n            return \"neg\"\n        when 0:\n            return \"zero\"\n        otherwise:\n            return \"pos\"\ndefine m: Map<String, Int> as {\"a\": 10, \"b\": 20}\nprint sum_map(m)\nprint m[\"missing\"] default -5\nprint m has key \"a\"\ndefine xs: List<Int> as [3, 1, 2]\nsort xs descending\nfilter xs where item > 1\nprint xs\nprint classify(-1)\ndefine js_opt: Optional<List<Int>> as read json file \"missing_c2.json\" as List<Int> or else nothing\ndefine js_def: List<Int> as read json file \"missing_c2.json\" as List<Int> or else [0]\ndefine txt_opt: Optional<String> as read string from file \"missing_c2.txt\" or else nothing\nprint js_opt is nothing, js_def, txt_opt is nothing\n"
+    write file "tests/tmp/c2_ok.meme" with prog_ok
+    define res_ok: TranspileResult as transpile_file_to_result("tests/tmp/c2_ok.meme")
+    assert length of string res_ok.error == 0
+    assert res_ok.python_source contains "_meme_read_json_list"
+    assert res_ok.python_source contains ".get("
+    assert res_ok.python_source contains ".sort("
+    assert res_ok.python_source contains "if _meme_m_"
+    assert res_ok.python_source contains "== (-1):"
+
+    # 2. Negative check: duplicate match case
+    define prog_dup: String as "function f(x: Int) -> Int:\n    match x:\n        when 1:\n            return 10\n        when 1:\n            return 20\n        otherwise:\n            return 0\n"
+    write file "tests/tmp/c2_dup.meme" with prog_dup
+    define chk_dup: VerifyResult as verify_file("tests/tmp/c2_dup.meme")
+    assert length of chk_dup.errors > 0
+
+    # 3. Negative check: non-Bool filter predicate
+    define prog_filt: String as "define xs: List<Int> as [1, 2]\nfilter xs where item + 1\n"
+    write file "tests/tmp/c2_filt.meme" with prog_filt
+    define chk_filt: VerifyResult as verify_file("tests/tmp/c2_filt.meme")
+    assert length of chk_filt.errors > 0
+
+    # 4. Negative check: write json with Map<Bool, String> field
+    define prog_jmap: String as "record BadM:\n    flags: Map<Bool, String>\ndefine r: BadM as BadM(flags={true: \"y\"})\nwrite r as json to file \"bad.json\"\n"
+    write file "tests/tmp/c2_jmap.meme" with prog_jmap
+    define chk_jmap: VerifyResult as verify_file("tests/tmp/c2_jmap.meme")
+    assert length of chk_jmap.errors > 0
+
+    # 5. Negative check: empty map literal {}
+    define prog_emp: String as "define m as {}\n"
+    write file "tests/tmp/c2_emp.meme" with prog_emp
+    define res_emp: TranspileResult as transpile_file_to_result("tests/tmp/c2_emp.meme")
+    assert length of string res_emp.error > 0
+
+    delete file "tests/tmp/c2_ok.meme"
+    delete file "tests/tmp/c2_dup.meme"
+    delete file "tests/tmp/c2_filt.meme"
+    delete file "tests/tmp/c2_jmap.meme"
+    delete file "tests/tmp/c2_emp.meme"
