@@ -161,6 +161,27 @@ test wave_s1_codegen_and_checks:
     define rm_sym: Optional<ProcessResult> as run command ["rm", "-rf", "tests/tmp/s1_sym"]
     assert rm_sym is not nothing and (value of rm_sym).exit_code == 0
 
+    # 10. Track 1 review fixes: recursive JSON decode (Optional<List<String>>, Map<Int, Float>), prompt, runtime hardening
+    define prog_t1: String as "record ItemT1:\n    tags: Optional<List<String>>\n    weights: Map<Int, Float>\n\ndefine n: Int as read Int with prompt \"N=\"\nset environment variable \"MEME_T1_ENV\" to \"ok\"\ndefine x: Optional<Int> as run interactive [\"true\"]\nwrite file \"tests/tmp/t1_good.json\" with \"{\\\"tags\\\":[\\\"a\\\",\\\"b\\\"],\\\"weights\\\":{\\\"7\\\":1.5}}\"\nwrite file \"tests/tmp/t1_bad.json\" with \"{\\\"tags\\\":null,\\\"weights\\\":{\\\"not_int\\\":1.5}}\"\ndefine g: ItemT1 as read json record ItemT1 from file \"tests/tmp/t1_good.json\" or else ItemT1(tags=nothing, weights={0:0.0})\ndefine b: ItemT1 as read json record ItemT1 from file \"tests/tmp/t1_bad.json\" or else ItemT1(tags=nothing, weights={0:-1.0})\nif g.tags is not nothing:\n    print value of g.tags\nprint g.weights[7], b.weights[0], n, x is not nothing\n"
+    write file "tests/tmp/t1_prog.meme" with prog_t1
+    define res_t1: TranspileResult as transpile_file_to_result("tests/tmp/t1_prog.meme")
+    assert length of string res_t1.error == 0
+    assert res_t1.python_source contains "import signal as _meme_signal"
+    assert res_t1.python_source contains "_meme_os.fchmod(_fd, 0o666 & ~_um)"
+    assert res_t1.python_source contains "'\\x00' in value"
+    assert res_t1.python_source contains "_meme_read_line(\"N=\")"
+    assert res_t1.python_source contains "_meme_builtins.int("
+    write file "tests/tmp/t1_prog.py" with res_t1.python_source
+    define py_run: Optional<ProcessResult> as run command ["sh", "-c", "printf '9\\n' | python3 tests/tmp/t1_prog.py"]
+    assert py_run is not nothing
+    assert (value of py_run).exit_code == 0
+    assert (value of py_run).stdout contains "[a, b]"
+    assert (value of py_run).stdout contains "1.5 -1 9 true"
+    delete file "tests/tmp/t1_prog.meme"
+    delete file "tests/tmp/t1_prog.py"
+    delete file "tests/tmp/t1_good.json"
+    delete file "tests/tmp/t1_bad.json"
+
     delete file "tests/tmp/s1_ok.meme"
     delete file "tests/tmp/s1_rec.meme"
     delete file "tests/tmp/s1_plain.meme"
