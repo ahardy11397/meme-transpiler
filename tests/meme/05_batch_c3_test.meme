@@ -1,0 +1,75 @@
+# 05_batch_c3_test.meme - Batch C3 regression tests for Python transpiler
+use ../../ast
+use ../../lexer
+use ../../expr
+use ../../stmt
+use ../../checker
+use ../../transpile
+
+test batch_c3_codegen_and_checks:
+    create directory "tests/tmp"
+
+    # 1. Positive: filesystem ops, env var, epoch, fail with, keyword-named functions
+    define prog_ok: String as "function add(a: Int, b: Int) -> Int:\n    return a + b\nfunction guard(x: Int) -> Int:\n    if x > 0:\n        return add(x, 1)\n    else:\n        fail with \"bad\"\ncreate directory \"d3\"\nwrite file \"d3/a.txt\" with \"h1\\n\"\nappend \"h2\" to file \"d3/a.txt\"\ncopy file \"d3/a.txt\" to \"d3/b.txt\"\nrename file \"d3/b.txt\" to \"c.txt\"\nmove file \"d3/c.txt\" to \"d3/d.txt\"\ndefine ls: List<String> as read lines from file \"d3/a.txt\"\ndefine lo: Optional<List<String>> as read lines from file \"d3/miss.txt\" or else nothing\ndefine ld: List<String> as read lines from file \"d3/miss.txt\" or else [\"x\"]\ndefine files: List<String> as list files in \"d3\"\ndefine now: Int as current epoch seconds\ndefine ev: Optional<String> as environment variable \"PATH\"\ndefine evd: String as environment variable \"MEME_MISS\" or else \"ok\"\nprint length of ls, lo is nothing, ld, length of files, now > 0, ev is not nothing, evd, guard(3)\n"
+    write file "tests/tmp/c3_ok.meme" with prog_ok
+    define res_ok: TranspileResult as transpile_file_to_result("tests/tmp/c3_ok.meme")
+    assert length of string res_ok.error == 0
+    assert res_ok.python_source contains "_meme_create_directory"
+    assert res_ok.python_source contains "_meme_append_file"
+    assert res_ok.python_source contains "_meme_copy_file"
+    assert res_ok.python_source contains "_meme_move_file"
+    assert res_ok.python_source contains "_meme_rename_file"
+    assert res_ok.python_source contains "_meme_read_file_lines_opt"
+    assert res_ok.python_source contains "_meme_list_files"
+    assert res_ok.python_source contains "_meme_time.time()"
+    assert res_ok.python_source contains "_meme_os.environ.get"
+    assert res_ok.python_source contains "SystemExit(1)"
+
+    # 2. Negative: fail with non-String
+    define prog_f: String as "fail with 123\n"
+    write file "tests/tmp/c3_fail.meme" with prog_f
+    define chk_f: VerifyResult as verify_file("tests/tmp/c3_fail.meme")
+    assert length of chk_f.errors > 0
+
+    # 3. Negative: environment variable non-String
+    define prog_e: String as "define x as environment variable 42\n"
+    write file "tests/tmp/c3_env.meme" with prog_e
+    define chk_e: VerifyResult as verify_file("tests/tmp/c3_env.meme")
+    assert length of chk_e.errors > 0
+
+    # 4. Negative: copy file non-String
+    define prog_c: String as "copy file 1 to \"b.txt\"\n"
+    write file "tests/tmp/c3_cp.meme" with prog_c
+    define chk_c: VerifyResult as verify_file("tests/tmp/c3_cp.meme")
+    assert length of chk_c.errors > 0
+
+    # 5. Builtin set() isolation and transitive module checks
+    define prog_set: String as "function set(n: Int) -> Int:\n    return n + 1\ndefine s: Set<String> as empty Set<String>\nprint set(2), length of set s\n"
+    write file "tests/tmp/c3_set.meme" with prog_set
+    define res_set: TranspileResult as transpile_file_to_result("tests/tmp/c3_set.meme")
+    assert length of string res_set.error == 0
+    assert res_set.python_source contains "_meme_builtins.set()"
+
+    create directory "tests/tmp/mod_bad"
+    write file "tests/tmp/mod_bad/leaf.meme" with "use /etc/passwd\nfunction f() -> Int:\n    return 1\n"
+    write file "tests/tmp/mod_bad/main.meme" with "use leaf\nprint f()\n"
+    define res_bad_mod: TranspileResult as transpile_file_to_result("tests/tmp/mod_bad/main.meme")
+    assert length of string res_bad_mod.error > 0
+
+    create directory "tests/tmp/mod_dup"
+    write file "tests/tmp/mod_dup/a.meme" with "function clash(x: Int) -> Int:\n    return x\n"
+    write file "tests/tmp/mod_dup/b.meme" with "use a\nfunction helper(x: Int) -> Int:\n    return clash(x)\n"
+    write file "tests/tmp/mod_dup/main.meme" with "use b\nfunction clash(x: Int) -> Int:\n    return x + 1\nprint helper(1), clash(2)\n"
+    define chk_dup: VerifyResult as verify_file("tests/tmp/mod_dup/main.meme")
+    assert length of chk_dup.errors > 0
+
+    delete file "tests/tmp/c3_ok.meme"
+    delete file "tests/tmp/c3_fail.meme"
+    delete file "tests/tmp/c3_env.meme"
+    delete file "tests/tmp/c3_cp.meme"
+    delete file "tests/tmp/c3_set.meme"
+    delete file "tests/tmp/mod_bad/leaf.meme"
+    delete file "tests/tmp/mod_bad/main.meme"
+    delete file "tests/tmp/mod_dup/a.meme"
+    delete file "tests/tmp/mod_dup/b.meme"
+    delete file "tests/tmp/mod_dup/main.meme"

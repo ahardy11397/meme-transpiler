@@ -41,7 +41,7 @@ function is_python_keyword(name: String) -> Bool:
         return true
     if name == "True" or name == "try" or name == "while" or name == "with" or name == "yield":
         return true
-    if name starts with "_meme_":
+    if name == "main" or name starts with "_meme_":
         return true
     return false
 
@@ -90,18 +90,101 @@ function join_comma(items: List<String>) -> String:
         set res to res + items[i]
     return res
 
-function get_prelude() -> List<String>:
+record ProcessUsage:
+    has_process_result: Bool
+    uses_run_cmd: Bool
+    uses_run_inter: Bool
+    uses_cur_dir: Bool
+    uses_chg_dir: Bool
+    uses_set_env: Bool
+    uses_rl_opt: Bool
+    uses_input: Bool
+
+function type_mentions_name(t: String, target: String) -> Bool:
+    define clean_t: String as trim t
+    if clean_t == target:
+        return true
+    if (clean_t starts with "List<" or clean_t starts with "Set<" or clean_t starts with "Optional<") and clean_t ends with ">":
+        return type_mentions_name(element_type_of(clean_t), target)
+    if clean_t starts with "Map<" and clean_t ends with ">":
+        return type_mentions_name(map_key_type_of(clean_t), target) or type_mentions_name(map_val_type_of(clean_t), target)
+    return false
+
+function scan_node_process_usage(node: Node, u: ProcessUsage) -> ProcessUsage:
+    define has_pr: Bool as u.has_process_result
+    define u_cmd: Bool as u.uses_run_cmd
+    define u_inter: Bool as u.uses_run_inter
+    define u_cur: Bool as u.uses_cur_dir
+    define u_chg: Bool as u.uses_chg_dir
+    define u_env: Bool as u.uses_set_env
+    define u_rl: Bool as u.uses_rl_opt
+    define u_inp: Bool as u.uses_input
+    define nkind: String as node.kind
+    if nkind == "type":
+        if not has_pr and type_mentions_name(node.value, "ProcessResult"):
+            set has_pr to true
+    else if nkind == "signature":
+        if not has_pr and node.value starts with "-> ":
+            define sig_len: Int as length of string node.value
+            if sig_len > 3 and type_mentions_name(slice node.value from 3 to sig_len, "ProcessResult"):
+                set has_pr to true
+    else if nkind == "define":
+        if not has_pr:
+            define cpos: Int as index of ": " in node.value
+            if cpos != -1:
+                define ann_t: String as slice node.value from cpos + 2 to length of string node.value
+                if type_mentions_name(ann_t, "ProcessResult"):
+                    set has_pr to true
+    else if nkind == "record_init":
+        if node.value == "ProcessResult":
+            set has_pr to true
+    else if nkind == "empty_collection":
+        if not has_pr and type_mentions_name(node.value, "ProcessResult"):
+            set has_pr to true
+    else if nkind == "builtin":
+        if node.value == "run_command":
+            set has_pr to true
+            set u_cmd to true
+        else if node.value == "run_interactive":
+            set u_inter to true
+        else if node.value == "current_dir":
+            set u_cur to true
+        else if node.value == "try_change_dir":
+            set u_chg to true
+        else if node.value == "read_line_opt":
+            set u_rl to true
+        else if node.value starts with "read ":
+            set u_inp to true
+        else if node.value == "read_json_record: ProcessResult" or node.value == "read_json_records: ProcessResult":
+            set has_pr to true
+    else if nkind == "change_dir":
+        set u_chg to true
+    else if nkind == "set_env_var":
+        set u_env to true
+    define cur: ProcessUsage as ProcessUsage(has_process_result=has_pr, uses_run_cmd=u_cmd, uses_run_inter=u_inter, uses_cur_dir=u_cur, uses_chg_dir=u_chg, uses_set_env=u_env, uses_rl_opt=u_rl, uses_input=u_inp)
+    if node.child is not nothing:
+        set cur to scan_node_process_usage(value of node.child, cur)
+    for each ch in node.children:
+        set cur to scan_node_process_usage(ch, cur)
+    return cur
+
+function get_py_prelude(use_subprocess: Bool) -> List<String>:
     define lines: List<String> as empty List<String>
     append "import builtins as _meme_builtins" to lines
-    append "from dataclasses import dataclass as _dataclass" to lines
+    append "from dataclasses import dataclass as _meme_dataclass" to lines
     append "import json as _meme_json" to lines
     append "import os as _meme_os" to lines
+    append "import stat as _meme_stat" to lines
     append "import sys as _meme_sys" to lines
-    append "import shutil as _shutil" to lines
+    append "import shutil as _meme_shutil" to lines
+    append "import errno as _meme_errno" to lines
+    append "import tempfile as _meme_tempfile" to lines
     append "import math as _meme_math" to lines
     append "import random as _meme_random" to lines
     append "import time as _meme_time" to lines
-    append "import hashlib as _hashlib" to lines
+    append "import hashlib as _meme_hashlib" to lines
+    if use_subprocess:
+        append "import subprocess as _meme_subprocess" to lines
     append "" to lines
     append "def _meme_fmt(val):" to lines
     append "    if _meme_builtins.isinstance(val, _meme_builtins.bool):" to lines
@@ -182,11 +265,6 @@ function get_prelude() -> List<String>:
     append "        raise _meme_builtins.SystemExit(1)" to lines
     append "    return _meme_sys.argv[_i]" to lines
     append "" to lines
-    append "def _meme_read_line(prompt: str) -> str:" to lines
-    append "    if prompt and _meme_os.environ.get('MEME_QUIET_PROMPTS', '').strip().lower() not in ('1', 'true', 'yes'):" to lines
-    append "        return _meme_builtins.input(prompt)" to lines
-    append "    return _meme_builtins.input()" to lines
-    append "" to lines
     append "def _meme_parse_int(s: str) -> int:" to lines
     append "    ts = s.strip()" to lines
     append "    try:" to lines
@@ -263,33 +341,49 @@ function get_prelude() -> List<String>:
     append "    except _meme_builtins.Exception:" to lines
     append "        return None" to lines
     append "" to lines
-    append "_meme_tmp_seq = 0" to lines
+    append "def _meme_read_file_lines(path: str) -> list[str]:" to lines
+    append "    raw = _meme_read_file_string(path)" to lines
+    append "    if not raw:" to lines
+    append "        return []" to lines
+    append "    if raw.endswith('\\n'):" to lines
+    append "        raw = raw[:-1]" to lines
+    append "    return raw.split('\\n')" to lines
+    append "" to lines
+    append "def _meme_read_file_lines_opt(path: str):" to lines
+    append "    raw = _meme_read_file_string_opt(path)" to lines
+    append "    if raw is None:" to lines
+    append "        return None" to lines
+    append "    if not raw:" to lines
+    append "        return []" to lines
+    append "    if raw.endswith('\\n'):" to lines
+    append "        raw = raw[:-1]" to lines
+    append "    return raw.split('\\n')" to lines
+    append "" to lines
+    append "def _meme_has_symlink_ancestor(p: str) -> bool:" to lines
+    append "    if not p:" to lines
+    append "        return False" to lines
+    append "    _n = _meme_builtins.len(p)" to lines
+    append "    for _i in _meme_builtins.range(1, _n):" to lines
+    append "        if p[_i] == '/' and p[_i - 1] != '/':" to lines
+    append "            if _meme_os.path.islink(p[:_i]):" to lines
+    append "                return True" to lines
+    append "    return False" to lines
+    append "" to lines
     append "def _meme_write_file(path: str, content: str) -> None:" to lines
-    append "    global _meme_tmp_seq" to lines
     append "    _p = path.strip()" to lines
-    append "    if not _p or _meme_os.path.islink(_p) or (_meme_os.path.exists(_p) and not _meme_os.path.isfile(_p)):" to lines
+    append "    if not _p or _p.endswith('/') or _meme_has_symlink_ancestor(_p) or _meme_os.path.islink(_p) or (_meme_os.path.exists(_p) and not _meme_os.path.isfile(_p)):" to lines
     append "        _meme_builtins.print(f'Error writing file: {path}')" to lines
     append "        raise _meme_builtins.SystemExit(1)" to lines
     append "    _dir = _meme_os.path.dirname(_p) or '.'" to lines
-    append "    _pid = _meme_os.getpid()" to lines
     append "    _tmp = None" to lines
     append "    _fd = None" to lines
     append "    try:" to lines
-    append "        for _ in _meme_builtins.range(32):" to lines
-    append "            _meme_tmp_seq += 1" to lines
-    append "            _cand = _meme_os.path.join(_dir, f'.meme_tmp_{_pid}_{_meme_tmp_seq}')" to lines
-    append "            try:" to lines
-    append "                _fd = _meme_os.open(_cand, _meme_os.O_WRONLY | _meme_os.O_CREAT | _meme_os.O_EXCL | _meme_os.O_NOFOLLOW, 0o644)" to lines
-    append "                _tmp = _cand" to lines
-    append "                break" to lines
-    append "            except _meme_builtins.FileExistsError:" to lines
-    append "                continue" to lines
-    append "        if _fd is None or _tmp is None:" to lines
-    append "            raise _meme_builtins.OSError('temp create failed')" to lines
+    append "        _fd, _tmp = _meme_tempfile.mkstemp(prefix='.meme_tmp_', dir=_dir)" to lines
+    append "        _meme_os.chmod(_tmp, 0o644)" to lines
     append "        with _meme_builtins.open(_fd, 'w', encoding='utf-8') as _f:" to lines
     append "            _fd = None" to lines
     append "            _f.write(content)" to lines
-    append "        if _meme_os.path.islink(_p):" to lines
+    append "        if _meme_os.path.islink(_p) or (_meme_os.path.exists(_p) and not _meme_os.path.isfile(_p)):" to lines
     append "            raise _meme_builtins.OSError('symlink target')" to lines
     append "        _meme_os.replace(_tmp, _p)" to lines
     append "        _tmp = None" to lines
@@ -304,19 +398,162 @@ function get_prelude() -> List<String>:
     append "        raise _meme_builtins.SystemExit(1)" to lines
     append "" to lines
     append "def _meme_delete_file(path: str) -> None:" to lines
-    append "    _sp = path.strip()" to lines
-    append "    if not _meme_os.path.isfile(_sp):" to lines
+    append "    _p = path.strip()" to lines
+    append "    if not _p or _p.endswith('/') or _meme_has_symlink_ancestor(_p) or _meme_os.path.islink(_p):" to lines
     append "        _meme_builtins.print(f'Error deleting file: {path}')" to lines
     append "        raise _meme_builtins.SystemExit(1)" to lines
     append "    try:" to lines
-    append "        _meme_os.remove(_sp)" to lines
+    append "        if not _meme_stat.S_ISREG(_meme_os.lstat(_p).st_mode):" to lines
+    append "            raise _meme_builtins.OSError('not regular file')" to lines
+    append "        _meme_os.unlink(_p)" to lines
     append "    except _meme_builtins.Exception:" to lines
     append "        _meme_builtins.print(f'Error deleting file: {path}')" to lines
     append "        raise _meme_builtins.SystemExit(1)" to lines
     append "" to lines
-    append "def _meme_create_directory(path: str) -> None:" to lines
+    append "def _meme_append_file(path: str, content: str) -> None:" to lines
+    append "    _p = path.strip()" to lines
+    append "    if not _p or _p.endswith('/') or _meme_has_symlink_ancestor(_p) or _meme_os.path.islink(_p) or (_meme_os.path.exists(_p) and not _meme_os.path.isfile(_p)):" to lines
+    append "        _meme_builtins.print(f'Error writing file: {path}')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    _fd = None" to lines
     append "    try:" to lines
-    append "        _meme_os.makedirs(path.strip(), exist_ok=True)" to lines
+    append "        _flags = _meme_os.O_WRONLY | _meme_os.O_CREAT | _meme_os.O_APPEND | _meme_os.O_NOFOLLOW" to lines
+    append "        if _meme_builtins.hasattr(_meme_os, 'O_NONBLOCK'):" to lines
+    append "            _flags |= _meme_os.O_NONBLOCK" to lines
+    append "        _fd = _meme_os.open(_p, _flags, 0o644)" to lines
+    append "        if not _meme_stat.S_ISREG(_meme_os.fstat(_fd).st_mode):" to lines
+    append "            raise _meme_builtins.OSError('not regular file')" to lines
+    append "        if _meme_builtins.hasattr(_meme_os, 'set_blocking'):" to lines
+    append "            _meme_os.set_blocking(_fd, True)" to lines
+    append "        with _meme_builtins.open(_fd, 'a', encoding='utf-8') as _f:" to lines
+    append "            _fd = None" to lines
+    append "            _f.write(content)" to lines
+    append "    except _meme_builtins.Exception:" to lines
+    append "        if _fd is not None:" to lines
+    append "            try: _meme_os.close(_fd)" to lines
+    append "            except _meme_builtins.Exception: pass" to lines
+    append "        _meme_builtins.print(f'Error writing file: {path}')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "" to lines
+    append "def _meme_safe_copy_bytes(_sp: str, dst_path: str) -> None:" to lines
+    append "    _p = dst_path.strip()" to lines
+    append "    if not _p or _p.endswith('/') or _meme_has_symlink_ancestor(_p) or _meme_os.path.islink(_p) or (_meme_os.path.exists(_p) and not _meme_os.path.isfile(_p)):" to lines
+    append "        raise _meme_builtins.OSError('invalid destination')" to lines
+    append "    _dir = _meme_os.path.dirname(_p) or '.'" to lines
+    append "    _tmp = None" to lines
+    append "    _fd = None" to lines
+    append "    _rfd = None" to lines
+    append "    try:" to lines
+    append "        _rflags = _meme_os.O_RDONLY" to lines
+    append "        if _meme_builtins.hasattr(_meme_os, 'O_NONBLOCK'):" to lines
+    append "            _rflags |= _meme_os.O_NONBLOCK" to lines
+    append "        _rfd = _meme_os.open(_sp, _rflags)" to lines
+    append "        if not _meme_stat.S_ISREG(_meme_os.fstat(_rfd).st_mode):" to lines
+    append "            raise _meme_builtins.OSError('source not regular file')" to lines
+    append "        if _meme_builtins.hasattr(_meme_os, 'set_blocking'):" to lines
+    append "            _meme_os.set_blocking(_rfd, True)" to lines
+    append "        _fd, _tmp = _meme_tempfile.mkstemp(prefix='.meme_tmp_', dir=_dir)" to lines
+    append "        _meme_os.chmod(_tmp, 0o644)" to lines
+    append "        with _meme_builtins.open(_rfd, 'rb') as _fin, _meme_builtins.open(_fd, 'wb') as _fout:" to lines
+    append "            _rfd = None" to lines
+    append "            _fd = None" to lines
+    append "            _meme_shutil.copyfileobj(_fin, _fout)" to lines
+    append "        if _meme_os.path.islink(_p) or (_meme_os.path.exists(_p) and not _meme_os.path.isfile(_p)):" to lines
+    append "            raise _meme_builtins.OSError('symlink destination')" to lines
+    append "        _meme_os.replace(_tmp, _p)" to lines
+    append "        _tmp = None" to lines
+    append "    except _meme_builtins.Exception:" to lines
+    append "        if _rfd is not None:" to lines
+    append "            try: _meme_os.close(_rfd)" to lines
+    append "            except _meme_builtins.Exception: pass" to lines
+    append "        if _fd is not None:" to lines
+    append "            try: _meme_os.close(_fd)" to lines
+    append "            except _meme_builtins.Exception: pass" to lines
+    append "        if _tmp is not None:" to lines
+    append "            try: _meme_os.unlink(_tmp)" to lines
+    append "            except _meme_builtins.Exception: pass" to lines
+    append "        raise" to lines
+    append "" to lines
+    append "def _meme_copy_file(src: str, dst: str) -> None:" to lines
+    append "    _sp = _meme_resolve_path(src)" to lines
+    append "    if not _meme_os.path.isfile(_sp):" to lines
+    append "        _meme_builtins.print(f'Error copying file: {src}')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    try:" to lines
+    append "        _meme_safe_copy_bytes(_sp, dst)" to lines
+    append "    except _meme_builtins.Exception:" to lines
+    append "        _meme_builtins.print(f'Error copying file: {src}')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "" to lines
+    append "def _meme_move_file(src: str, dst: str) -> None:" to lines
+    append "    _sp = src.strip()" to lines
+    append "    if not _sp or _meme_has_symlink_ancestor(_sp) or not _meme_os.path.isfile(_sp):" to lines
+    append "        _meme_builtins.print(f'Error moving file: {src}')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    try:" to lines
+    append "        _target = dst.strip()" to lines
+    append "        if not _target or _target.endswith('/') or _meme_has_symlink_ancestor(_target) or _meme_os.path.islink(_target) or (_meme_os.path.exists(_target) and not _meme_os.path.isfile(_target)):" to lines
+    append "            raise _meme_builtins.OSError('invalid destination')" to lines
+    append "        try:" to lines
+    append "            _meme_os.replace(_sp, _target)" to lines
+    append "        except _meme_builtins.OSError as _e:" to lines
+    append "            if _e.errno != _meme_errno.EXDEV:" to lines
+    append "                raise" to lines
+    append "            _meme_safe_copy_bytes(_sp, _target)" to lines
+    append "            _meme_os.unlink(_sp)" to lines
+    append "    except _meme_builtins.Exception:" to lines
+    append "        _meme_builtins.print(f'Error moving file: {src}')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "" to lines
+    append "def _meme_rename_file(path: str, new_name: str) -> None:" to lines
+    append "    _sp = path.strip()" to lines
+    append "    if not _sp or _meme_has_symlink_ancestor(_sp) or not _meme_os.path.isfile(_sp):" to lines
+    append "        _meme_builtins.print(f'Error renaming file: {path}')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    try:" to lines
+    append "        _dir = _meme_os.path.dirname(_sp)" to lines
+    append "        _nn = new_name.strip()" to lines
+    append "        if not _nn or _nn in ('.', '..') or '/' in _nn or '\\\\' in _nn:" to lines
+    append "            raise _meme_builtins.OSError('invalid new name')" to lines
+    append "        _target = _meme_os.path.join(_dir, _nn) if _dir else _nn" to lines
+    append "        if _meme_os.path.abspath(_sp) == _meme_os.path.abspath(_target):" to lines
+    append "            return" to lines
+    append "        if not _target or _meme_os.path.islink(_target) or (_meme_os.path.exists(_target) and not _meme_os.path.isfile(_target)):" to lines
+    append "            raise _meme_builtins.OSError('invalid destination')" to lines
+    append "        try:" to lines
+    append "            _meme_os.replace(_sp, _target)" to lines
+    append "        except _meme_builtins.OSError as _e:" to lines
+    append "            if _e.errno != _meme_errno.EXDEV:" to lines
+    append "                raise" to lines
+    append "            _meme_safe_copy_bytes(_sp, _target)" to lines
+    append "            _meme_os.unlink(_sp)" to lines
+    append "    except _meme_builtins.Exception:" to lines
+    append "        _meme_builtins.print(f'Error renaming file: {path}')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "" to lines
+    append "def _meme_list_files(path: str) -> list[str]:" to lines
+    append "    _rp = _meme_resolve_path(path)" to lines
+    append "    if not _meme_os.path.isdir(_rp):" to lines
+    append "        _meme_builtins.print(f'Error listing directory: {path}')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    try:" to lines
+    append "        entries = _meme_os.listdir(_rp)" to lines
+    append "        return _meme_builtins.sorted(entries)" to lines
+    append "    except _meme_builtins.Exception:" to lines
+    append "        _meme_builtins.print(f'Error listing directory: {path}')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "" to lines
+    append "def _meme_create_directory(path: str) -> None:" to lines
+    append "    _p = path.strip()" to lines
+    append "    if not _p:" to lines
+    append "        return" to lines
+    append "    try:" to lines
+    append "        _trimmed = _p.rstrip('/') or _p" to lines
+    append "        if _meme_has_symlink_ancestor(_p) or _meme_os.path.islink(_trimmed):" to lines
+    append "            raise _meme_builtins.OSError('symlink in path')" to lines
+    append "        _meme_os.makedirs(_p, mode=0o755, exist_ok=True)" to lines
+    append "        if _meme_os.path.islink(_trimmed) or not _meme_os.path.isdir(_p):" to lines
+    append "            raise _meme_builtins.OSError('not directory')" to lines
     append "    except _meme_builtins.Exception:" to lines
     append "        _meme_builtins.print(f'Error creating directory: {path}')" to lines
     append "        raise _meme_builtins.SystemExit(1)" to lines
@@ -352,7 +589,7 @@ function get_prelude() -> List<String>:
     append "        elif ch == '\\n': out.append('\\\\n')" to lines
     append "        elif ch == '\\r': out.append('\\\\r')" to lines
     append "        elif ch == '\\t': out.append('\\\\t')" to lines
-    append "        elif ord(ch) < 0x20: out.append(f'\\\\u{ord(ch):04x}')" to lines
+    append "        elif _meme_builtins.ord(ch) < 0x20: out.append(f'\\\\u{_meme_builtins.ord(ch):04x}')" to lines
     append "        else: out.append(ch)" to lines
     append "    out.append('\"')" to lines
     append "    return ''.join(out)" to lines
@@ -418,21 +655,153 @@ function get_prelude() -> List<String>:
     append "" to lines
     return lines
 
+function get_prelude() -> List<String>:
+    return get_py_prelude(false)
+
+function get_py_process_helpers(use_cmd: Bool, use_inter: Bool, use_cur_dir: Bool, use_chg_dir: Bool, use_set_env: Bool, use_rl_opt: Bool, use_input: Bool) -> List<String>:
+    define lines: List<String> as empty List<String>
+    if use_rl_opt or use_input:
+        append "def _meme_read_line_opt(prompt: str = ''):" to lines
+        append "    if prompt and _meme_sys.stdout is not None and _meme_os.environ.get('MEME_QUIET_PROMPTS', '').strip().lower() not in ('1', 'true', 'yes'):" to lines
+        append "        _meme_sys.stdout.write(prompt)" to lines
+        append "        _meme_sys.stdout.flush()" to lines
+        append "    if _meme_sys.stdin is None:" to lines
+        append "        _fd = 0" to lines
+        append "    else:" to lines
+        append "        try:" to lines
+        append "            _fd = _meme_sys.stdin.fileno()" to lines
+        append "        except _meme_builtins.Exception:" to lines
+        append "            _fd = None" to lines
+        append "    if _fd is not None:" to lines
+        append "        _buf = _meme_builtins.bytearray()" to lines
+        append "        while True:" to lines
+        append "            try:" to lines
+        append "                _chunk = _meme_os.read(_fd, 1)" to lines
+        append "            except _meme_builtins.OSError as _e:" to lines
+        append "                import errno as _meme_errno" to lines
+        append "                if _e.errno == _meme_errno.EINTR:" to lines
+        append "                    continue" to lines
+        append "                break" to lines
+        append "            if not _chunk:" to lines
+        append "                break" to lines
+        append "            _buf.extend(_chunk)" to lines
+        append "            if _chunk == b'\\n':" to lines
+        append "                break" to lines
+        append "        if _meme_builtins.len(_buf) == 0:" to lines
+        append "            return None" to lines
+        append "        if _buf.endswith(b'\\n'):" to lines
+        append "            del _buf[-1]" to lines
+        append "        if _buf.endswith(b'\\r'):" to lines
+        append "            del _buf[-1]" to lines
+        append "        return _buf.decode('utf-8', 'replace')" to lines
+        append "    if _meme_sys.stdin is None:" to lines
+        append "        return None" to lines
+        append "    _line = _meme_sys.stdin.readline()" to lines
+        append "    if _line == '':" to lines
+        append "        return None" to lines
+        append "    if _line.endswith('\\n'):" to lines
+        append "        _line = _line[:-1]" to lines
+        append "    if _line.endswith('\\r'):" to lines
+        append "        _line = _line[:-1]" to lines
+        append "    return _line" to lines
+        append "" to lines
+    if use_input:
+        append "def _meme_read_line(prompt: str = '') -> str:" to lines
+        append "    _res = _meme_read_line_opt(prompt)" to lines
+        append "    return '' if _res is None else _res" to lines
+        append "" to lines
+    if use_cmd:
+        append "def _meme_run_command(argv):" to lines
+        append "    if not argv or not argv[0]:" to lines
+        append "        return None" to lines
+        append "    for _a in argv:" to lines
+        append "        if '\\x00' in _a:" to lines
+        append "            return None" to lines
+        append "    try:" to lines
+        append "        _res = _meme_subprocess.run(argv, shell=False, stdin=_meme_subprocess.DEVNULL, capture_output=True)" to lines
+        append "    except (_meme_builtins.OSError, _meme_builtins.ValueError):" to lines
+        append "        return None" to lines
+        append "    _rc = _res.returncode" to lines
+        append "    if _rc < 0:" to lines
+        append "        _rc = 128 + (-_rc)" to lines
+        append "    return ProcessResult(" to lines
+        append "        exit_code=_rc," to lines
+        append "        stdout=_res.stdout.decode('utf-8', 'replace')," to lines
+        append "        stderr=_res.stderr.decode('utf-8', 'replace')," to lines
+        append "    )" to lines
+        append "" to lines
+    if use_inter:
+        append "def _meme_run_interactive(argv):" to lines
+        append "    if not argv or not argv[0]:" to lines
+        append "        return None" to lines
+        append "    for _a in argv:" to lines
+        append "        if '\\x00' in _a:" to lines
+        append "            return None" to lines
+        append "    if _meme_sys.stdout is not None:" to lines
+        append "        _meme_sys.stdout.flush()" to lines
+        append "    if _meme_sys.stderr is not None:" to lines
+        append "        _meme_sys.stderr.flush()" to lines
+        append "    try:" to lines
+        append "        _res = _meme_subprocess.run(argv, shell=False)" to lines
+        append "    except (_meme_builtins.OSError, _meme_builtins.ValueError):" to lines
+        append "        return None" to lines
+        append "    _rc = _res.returncode" to lines
+        append "    if _rc < 0:" to lines
+        append "        _rc = 128 + (-_rc)" to lines
+        append "    return _rc" to lines
+        append "" to lines
+    if use_cur_dir:
+        append "def _meme_current_dir() -> str:" to lines
+        append "    try:" to lines
+        append "        return _meme_os.getcwd()" to lines
+        append "    except _meme_builtins.Exception:" to lines
+        append "        _meme_builtins.print('Error getting current directory')" to lines
+        append "        raise _meme_builtins.SystemExit(1)" to lines
+        append "" to lines
+    if use_chg_dir:
+        append "def _meme_try_change_dir(path: str) -> bool:" to lines
+        append "    _p = path.strip()" to lines
+        append "    if not _p or '\\x00' in _p:" to lines
+        append "        return False" to lines
+        append "    try:" to lines
+        append "        _meme_os.chdir(_p)" to lines
+        append "        return True" to lines
+        append "    except _meme_builtins.Exception:" to lines
+        append "        return False" to lines
+        append "" to lines
+        append "def _meme_change_dir(path: str) -> None:" to lines
+        append "    if not _meme_try_change_dir(path):" to lines
+        append "        _meme_builtins.print(f'Error changing directory: {path}')" to lines
+        append "        raise _meme_builtins.SystemExit(1)" to lines
+        append "" to lines
+    if use_set_env:
+        append "def _meme_set_env_var(name: str, value: str) -> None:" to lines
+        append "    if not name or '=' in name or '\\x00' in name:" to lines
+        append "        _meme_builtins.print(f'Error setting environment variable: {name}')" to lines
+        append "        raise _meme_builtins.SystemExit(1)" to lines
+        append "    try:" to lines
+        append "        _meme_os.environ[name] = value" to lines
+        append "    except _meme_builtins.Exception:" to lines
+        append "        _meme_builtins.print(f'Error setting environment variable: {name}')" to lines
+        append "        raise _meme_builtins.SystemExit(1)" to lines
+        append "" to lines
+    return lines
+
 function emit_json_decoder_for_type(val_var: String, ftype: String, indent: String) -> List<String>:
     define lines: List<String> as empty List<String>
     if ftype == "Int":
-        append indent + "if type(" + val_var + ") is not int or isinstance(" + val_var + ", bool): return None" to lines
+        append indent + "if _meme_builtins.type(" + val_var + ") is not _meme_builtins.int or _meme_builtins.isinstance(" + val_var + ", _meme_builtins.bool): return None" to lines
     else if ftype == "Float":
-        append indent + "if isinstance(" + val_var + ", bool) or not isinstance(" + val_var + ", (int, float)): return None" to lines
+        append indent + "if _meme_builtins.isinstance(" + val_var + ", _meme_builtins.bool) or not _meme_builtins.isinstance(" + val_var + ", (_meme_builtins.int, _meme_builtins.float)): return None" to lines
     else if ftype == "String":
-        append indent + "if not isinstance(" + val_var + ", str): return None" to lines
+        append indent + "if not _meme_builtins.isinstance(" + val_var + ", _meme_builtins.str): return None" to lines
     else if ftype == "Bool":
-        append indent + "if not isinstance(" + val_var + ", bool): return None" to lines
+        append indent + "if not _meme_builtins.isinstance(" + val_var + ", _meme_builtins.bool): return None" to lines
     return lines
 
 function emit_json_serialize_expr(val_expr: String, ftype: String) -> String:
     if ftype == "Int":
-        return "str(" + val_expr + ")"
+        return "_meme_builtins.str(" + val_expr + ")"
     if ftype == "Float":
         return "_meme_format_json_float(" + val_expr + ")"
     if ftype == "String":
@@ -450,17 +819,17 @@ function emit_json_serialize_expr(val_expr: String, ftype: String) -> String:
     if ftype starts with "Set<" and ftype ends with ">":
         define inner: String as element_type_of(ftype)
         define el_code: String as emit_json_serialize_expr("_x", inner)
-        return "'[' + ','.join(" + el_code + " for _x in sorted(" + val_expr + ")) + ']'"
+        return "'[' + ','.join(" + el_code + " for _x in _meme_builtins.sorted(" + val_expr + ")) + ']'"
     if ftype starts with "Map<" and ftype ends with ">":
         define vt: String as map_val_type_of(ftype)
         define val_c: String as emit_json_serialize_expr(val_expr + "[_k]", vt)
-        return "'{' + ','.join(_meme_escape_json_str(str(_k)) + ':' + " + val_c + " for _k in sorted(" + val_expr + ".keys())) + '}'"
+        return "'{' + ','.join(_meme_escape_json_str(_meme_builtins.str(_k)) + ':' + " + val_c + " for _k in _meme_builtins.sorted(" + val_expr + ".keys())) + '}'"
     return "_meme_serialize_json_record_" + py_ident(ftype) + "(" + val_expr + ")"
 
 function emit_record_definition(rec: RecordDef) -> List<String>:
     define rident: String as py_ident(rec.name)
     define lines: List<String> as empty List<String>
-    append "@_dataclass(unsafe_hash=True, order=True)" to lines
+    append "@_meme_dataclass(unsafe_hash=True, order=True)" to lines
     append "class " + rident + ":" to lines
     define num_f: Int as length of rec.fields
     if num_f == 0:
@@ -472,7 +841,7 @@ function emit_record_definition(rec: RecordDef) -> List<String>:
 
     # Parser
     append "def _meme_parse_record_" + rident + "(_d):" to lines
-    append "    if not isinstance(_d, dict): return None" to lines
+    append "    if not _meme_builtins.isinstance(_d, _meme_builtins.dict): return None" to lines
     append "    _kwargs = {}" to lines
     for each f in rec.fields:
         define fn_key: String as escape_py_str(f.name)
@@ -488,16 +857,16 @@ function emit_record_definition(rec: RecordDef) -> List<String>:
             append "            _kwargs[" + fn_kwarg + "] = None" to lines
             append "        else:" to lines
             if inner == "Int":
-                append "            if type(_v) is not int or isinstance(_v, bool): return None" to lines
+                append "            if _meme_builtins.type(_v) is not _meme_builtins.int or _meme_builtins.isinstance(_v, _meme_builtins.bool): return None" to lines
                 append "            _kwargs[" + fn_kwarg + "] = _v" to lines
             else if inner == "Float":
-                append "            if isinstance(_v, bool) or not isinstance(_v, (int, float)): return None" to lines
-                append "            _kwargs[" + fn_kwarg + "] = float(_v)" to lines
+                append "            if _meme_builtins.isinstance(_v, _meme_builtins.bool) or not _meme_builtins.isinstance(_v, (_meme_builtins.int, _meme_builtins.float)): return None" to lines
+                append "            _kwargs[" + fn_kwarg + "] = _meme_builtins.float(_v)" to lines
             else if inner == "String":
-                append "            if not isinstance(_v, str): return None" to lines
+                append "            if not _meme_builtins.isinstance(_v, _meme_builtins.str): return None" to lines
                 append "            _kwargs[" + fn_kwarg + "] = _v" to lines
             else if inner == "Bool":
-                append "            if not isinstance(_v, bool): return None" to lines
+                append "            if not _meme_builtins.isinstance(_v, _meme_builtins.bool): return None" to lines
                 append "            _kwargs[" + fn_kwarg + "] = _v" to lines
             else:
                 append "            _sub = _meme_parse_record_" + py_ident(inner) + "(_v)" to lines
@@ -507,20 +876,20 @@ function emit_record_definition(rec: RecordDef) -> List<String>:
             define inner: String as element_type_of(ft)
             append "    if " + fn_key + " not in _d: return None" to lines
             append "    _v = _d[" + fn_key + "]" to lines
-            append "    if not isinstance(_v, list): return None" to lines
+            append "    if not _meme_builtins.isinstance(_v, _meme_builtins.list): return None" to lines
             append "    _lst = []" to lines
             append "    for _it in _v:" to lines
             if inner == "Int":
-                append "        if type(_it) is not int or isinstance(_it, bool): return None" to lines
+                append "        if _meme_builtins.type(_it) is not _meme_builtins.int or _meme_builtins.isinstance(_it, _meme_builtins.bool): return None" to lines
                 append "        _lst.append(_it)" to lines
             else if inner == "Float":
-                append "        if isinstance(_it, bool) or not isinstance(_it, (int, float)): return None" to lines
-                append "        _lst.append(float(_it))" to lines
+                append "        if _meme_builtins.isinstance(_it, _meme_builtins.bool) or not _meme_builtins.isinstance(_it, (_meme_builtins.int, _meme_builtins.float)): return None" to lines
+                append "        _lst.append(_meme_builtins.float(_it))" to lines
             else if inner == "String":
-                append "        if not isinstance(_it, str): return None" to lines
+                append "        if not _meme_builtins.isinstance(_it, _meme_builtins.str): return None" to lines
                 append "        _lst.append(_it)" to lines
             else if inner == "Bool":
-                append "        if not isinstance(_it, bool): return None" to lines
+                append "        if not _meme_builtins.isinstance(_it, _meme_builtins.bool): return None" to lines
                 append "        _lst.append(_it)" to lines
             else:
                 append "        _sub = _meme_parse_record_" + py_ident(inner) + "(_it)" to lines
@@ -531,20 +900,20 @@ function emit_record_definition(rec: RecordDef) -> List<String>:
             define inner: String as element_type_of(ft)
             append "    if " + fn_key + " not in _d: return None" to lines
             append "    _v = _d[" + fn_key + "]" to lines
-            append "    if not isinstance(_v, list): return None" to lines
-            append "    _st = set()" to lines
+            append "    if not _meme_builtins.isinstance(_v, _meme_builtins.list): return None" to lines
+            append "    _st = _meme_builtins.set()" to lines
             append "    for _it in _v:" to lines
             if inner == "Int":
-                append "        if type(_it) is not int or isinstance(_it, bool): return None" to lines
+                append "        if _meme_builtins.type(_it) is not _meme_builtins.int or _meme_builtins.isinstance(_it, _meme_builtins.bool): return None" to lines
                 append "        _st.add(_it)" to lines
             else if inner == "Float":
-                append "        if isinstance(_it, bool) or not isinstance(_it, (int, float)): return None" to lines
-                append "        _st.add(float(_it))" to lines
+                append "        if _meme_builtins.isinstance(_it, _meme_builtins.bool) or not _meme_builtins.isinstance(_it, (_meme_builtins.int, _meme_builtins.float)): return None" to lines
+                append "        _st.add(_meme_builtins.float(_it))" to lines
             else if inner == "String":
-                append "        if not isinstance(_it, str): return None" to lines
+                append "        if not _meme_builtins.isinstance(_it, _meme_builtins.str): return None" to lines
                 append "        _st.add(_it)" to lines
             else if inner == "Bool":
-                append "        if not isinstance(_it, bool): return None" to lines
+                append "        if not _meme_builtins.isinstance(_it, _meme_builtins.bool): return None" to lines
                 append "        _st.add(_it)" to lines
             else:
                 append "        _sub = _meme_parse_record_" + py_ident(inner) + "(_it)" to lines
@@ -555,20 +924,20 @@ function emit_record_definition(rec: RecordDef) -> List<String>:
             define vt: String as map_val_type_of(ft)
             append "    if " + fn_key + " not in _d: return None" to lines
             append "    _v = _d[" + fn_key + "]" to lines
-            append "    if not isinstance(_v, dict): return None" to lines
+            append "    if not _meme_builtins.isinstance(_v, _meme_builtins.dict): return None" to lines
             append "    _mp = {}" to lines
             append "    for _mk, _mv in _v.items():" to lines
             if vt == "Int":
-                append "        if type(_mv) is not int or isinstance(_mv, bool): return None" to lines
+                append "        if _meme_builtins.type(_mv) is not _meme_builtins.int or _meme_builtins.isinstance(_mv, _meme_builtins.bool): return None" to lines
                 append "        _mp[_mk] = _mv" to lines
             else if vt == "Float":
-                append "        if isinstance(_mv, bool) or not isinstance(_mv, (int, float)): return None" to lines
-                append "        _mp[_mk] = float(_mv)" to lines
+                append "        if _meme_builtins.isinstance(_mv, _meme_builtins.bool) or not _meme_builtins.isinstance(_mv, (_meme_builtins.int, _meme_builtins.float)): return None" to lines
+                append "        _mp[_mk] = _meme_builtins.float(_mv)" to lines
             else if vt == "String":
-                append "        if not isinstance(_mv, str): return None" to lines
+                append "        if not _meme_builtins.isinstance(_mv, _meme_builtins.str): return None" to lines
                 append "        _mp[_mk] = _mv" to lines
             else if vt == "Bool":
-                append "        if not isinstance(_mv, bool): return None" to lines
+                append "        if not _meme_builtins.isinstance(_mv, _meme_builtins.bool): return None" to lines
                 append "        _mp[_mk] = _mv" to lines
             else:
                 append "        _sub = _meme_parse_record_" + py_ident(vt) + "(_mv)" to lines
@@ -579,16 +948,16 @@ function emit_record_definition(rec: RecordDef) -> List<String>:
             append "    if " + fn_key + " not in _d: return None" to lines
             append "    _v = _d[" + fn_key + "]" to lines
             if ft == "Int":
-                append "    if type(_v) is not int or isinstance(_v, bool): return None" to lines
+                append "    if _meme_builtins.type(_v) is not _meme_builtins.int or _meme_builtins.isinstance(_v, _meme_builtins.bool): return None" to lines
                 append "    _kwargs[" + fn_kwarg + "] = _v" to lines
             else if ft == "Float":
-                append "    if isinstance(_v, bool) or not isinstance(_v, (int, float)): return None" to lines
-                append "    _kwargs[" + fn_kwarg + "] = float(_v)" to lines
+                append "    if _meme_builtins.isinstance(_v, _meme_builtins.bool) or not _meme_builtins.isinstance(_v, (_meme_builtins.int, _meme_builtins.float)): return None" to lines
+                append "    _kwargs[" + fn_kwarg + "] = _meme_builtins.float(_v)" to lines
             else if ft == "String":
-                append "    if not isinstance(_v, str): return None" to lines
+                append "    if not _meme_builtins.isinstance(_v, _meme_builtins.str): return None" to lines
                 append "    _kwargs[" + fn_kwarg + "] = _v" to lines
             else if ft == "Bool":
-                append "    if not isinstance(_v, bool): return None" to lines
+                append "    if not _meme_builtins.isinstance(_v, _meme_builtins.bool): return None" to lines
                 append "    _kwargs[" + fn_kwarg + "] = _v" to lines
             else:
                 append "    _sub = _meme_parse_record_" + py_ident(ft) + "(_v)" to lines
@@ -600,25 +969,25 @@ function emit_record_definition(rec: RecordDef) -> List<String>:
     # Reader single
     append "def _meme_read_json_record_" + rident + "(_path):" to lines
     append "    try:" to lines
-    append "        with open(_meme_resolve_path(_path), 'r', encoding='utf-8') as _f:" to lines
+    append "        with _meme_builtins.open(_meme_resolve_path(_path), 'r', encoding='utf-8') as _f:" to lines
     append "            _data = _meme_json.load(_f)" to lines
     append "        return _meme_parse_record_" + rident + "(_data)" to lines
-    append "    except Exception: return None" to lines
+    append "    except _meme_builtins.Exception: return None" to lines
     append "" to lines
 
     # Reader list
     append "def _meme_read_json_records_" + rident + "(_path):" to lines
     append "    try:" to lines
-    append "        with open(_meme_resolve_path(_path), 'r', encoding='utf-8') as _f:" to lines
+    append "        with _meme_builtins.open(_meme_resolve_path(_path), 'r', encoding='utf-8') as _f:" to lines
     append "            _data = _meme_json.load(_f)" to lines
-    append "        if not isinstance(_data, list): return None" to lines
+    append "        if not _meme_builtins.isinstance(_data, _meme_builtins.list): return None" to lines
     append "        _out = []" to lines
     append "        for _item in _data:" to lines
     append "            _rec = _meme_parse_record_" + rident + "(_item)" to lines
     append "            if _rec is None: return None" to lines
     append "            _out.append(_rec)" to lines
     append "        return _out" to lines
-    append "    except Exception: return None" to lines
+    append "    except _meme_builtins.Exception: return None" to lines
     append "" to lines
 
     # Serializer
@@ -652,7 +1021,7 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
         if not (ctype starts with "List<" or ctype starts with "Set<" or ctype starts with "Map<") or not is_valid_type(ctype, records, ""):
             return ExprResult(code="", inferred_type="unknown", error="invalid collection type: " + ctype, error_line=expr.line)
         if ctype starts with "Set<":
-            return ExprResult(code="set()", inferred_type=ctype, error="", error_line=0)
+            return ExprResult(code="_meme_builtins.set()", inferred_type=ctype, error="", error_line=0)
         if ctype starts with "Map<":
             return ExprResult(code="{}", inferred_type=ctype, error="", error_line=0)
         return ExprResult(code="[]", inferred_type=ctype, error="", error_line=0)
@@ -872,6 +1241,26 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
                 if expr.children[1].kind == "nothing" or r_res.code == "None" or rt == "nothing" or rt == "Optional<Void>":
                     return ExprResult(code="_meme_read_file_string_opt(" + p_res.code + ")", inferred_type="Optional<String>", error="", error_line=0)
                 return ExprResult(code="_meme_unwrap_or_else(_meme_read_file_string_opt(" + p_res.code + "), lambda: " + r_res.code + ")", inferred_type="String", error="", error_line=0)
+            if expr.children[0].kind == "builtin" and expr.children[0].value == "read_file_lines" and expr.children[0].child is not nothing:
+                define p_res: ExprResult as transpile_expr(value of expr.children[0].child, symbols, records, functions)
+                if length of string p_res.error > 0:
+                    return p_res
+                if expr.children[1].kind == "nothing" or r_res.code == "None" or rt == "nothing" or rt == "Optional<Void>":
+                    return ExprResult(code="_meme_read_file_lines_opt(" + p_res.code + ")", inferred_type="Optional<List<String>>", error="", error_line=0)
+                return ExprResult(code="_meme_unwrap_or_else(_meme_read_file_lines_opt(" + p_res.code + "), lambda: " + r_res.code + ")", inferred_type="List<String>", error="", error_line=0)
+            if expr.children[0].kind == "builtin" and expr.children[0].value == "env_var" and expr.children[0].child is not nothing:
+                define v_res: ExprResult as transpile_expr(value of expr.children[0].child, symbols, records, functions)
+                if length of string v_res.error > 0:
+                    return v_res
+                if expr.children[1].kind == "nothing" or r_res.code == "None" or rt == "nothing" or rt == "Optional<Void>":
+                    return ExprResult(code="_meme_os.environ.get(" + v_res.code + ")", inferred_type="Optional<String>", error="", error_line=0)
+                return ExprResult(code="_meme_unwrap_or_else(_meme_os.environ.get(" + v_res.code + "), lambda: " + r_res.code + ")", inferred_type="String", error="", error_line=0)
+            if expr.children[0].kind == "builtin" and expr.children[0].value == "read_line_opt":
+                if expr.children[1].kind == "nothing" or r_res.code == "None" or rt == "nothing" or rt == "Optional<Void>":
+                    return ExprResult(code="_meme_read_line_opt(\"\")", inferred_type="Optional<String>", error="", error_line=0)
+                return ExprResult(code="_meme_unwrap_or_else(_meme_read_line_opt(\"\"), lambda: " + r_res.code + ")", inferred_type="String", error="", error_line=0)
+            if expr.children[1].kind == "nothing" or r_res.code == "None" or rt == "nothing" or rt == "Optional<Void>" or rt == "Optional<unknown>":
+                return ExprResult(code=l_res.code, inferred_type=lt, error="", error_line=0)
             define opt_elem: String as element_type_of(lt)
             if opt_elem == "":
                 set opt_elem to rt
@@ -929,7 +1318,7 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
             define t_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
             if length of string t_res.error > 0:
                 return t_res
-            return ExprResult(code="_hashlib.sha256((" + t_res.code + ").encode('utf-8')).hexdigest()", inferred_type="String", error="", error_line=0)
+            return ExprResult(code="_meme_hashlib.sha256((" + t_res.code + ").encode('utf-8')).hexdigest()", inferred_type="String", error="", error_line=0)
         if bname == "char_at":
             if length of expr.children < 2:
                 return ExprResult(code="\"\"", inferred_type="String", error="", error_line=0)
@@ -986,6 +1375,54 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
             if length of string p_res.error > 0:
                 return p_res
             return ExprResult(code="_meme_file_exists(" + p_res.code + ")", inferred_type="Bool", error="", error_line=0)
+        if bname == "read_file_lines":
+            if expr.child is nothing:
+                return ExprResult(code="[]", inferred_type="List<String>", error="", error_line=0)
+            define p_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string p_res.error > 0:
+                return p_res
+            return ExprResult(code="_meme_read_file_lines(" + p_res.code + ")", inferred_type="List<String>", error="", error_line=0)
+        if bname == "list_files":
+            if expr.child is nothing:
+                return ExprResult(code="[]", inferred_type="List<String>", error="", error_line=0)
+            define p_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string p_res.error > 0:
+                return p_res
+            return ExprResult(code="_meme_list_files(" + p_res.code + ")", inferred_type="List<String>", error="", error_line=0)
+        if bname == "env_var":
+            if expr.child is nothing:
+                return ExprResult(code="None", inferred_type="Optional<String>", error="", error_line=0)
+            define v_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string v_res.error > 0:
+                return v_res
+            return ExprResult(code="_meme_os.environ.get(" + v_res.code + ")", inferred_type="Optional<String>", error="", error_line=0)
+        if bname == "current_epoch":
+            return ExprResult(code="_meme_builtins.int(_meme_time.time())", inferred_type="Int", error="", error_line=0)
+        if bname == "current_dir":
+            return ExprResult(code="_meme_current_dir()", inferred_type="String", error="", error_line=0)
+        if bname == "read_line_opt":
+            return ExprResult(code="_meme_read_line_opt(\"\")", inferred_type="Optional<String>", error="", error_line=0)
+        if bname == "run_command":
+            if expr.child is nothing:
+                return ExprResult(code="", inferred_type="unknown", error="missing argv in run_command", error_line=expr.line)
+            define a_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string a_res.error > 0:
+                return a_res
+            return ExprResult(code="_meme_run_command(" + a_res.code + ")", inferred_type="Optional<ProcessResult>", error="", error_line=0)
+        if bname == "run_interactive":
+            if expr.child is nothing:
+                return ExprResult(code="", inferred_type="unknown", error="missing argv in run_interactive", error_line=expr.line)
+            define a_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string a_res.error > 0:
+                return a_res
+            return ExprResult(code="_meme_run_interactive(" + a_res.code + ")", inferred_type="Optional<Int>", error="", error_line=0)
+        if bname == "try_change_dir":
+            if expr.child is nothing:
+                return ExprResult(code="", inferred_type="unknown", error="missing path in try_change_dir", error_line=expr.line)
+            define p_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string p_res.error > 0:
+                return p_res
+            return ExprResult(code="_meme_try_change_dir(" + p_res.code + ")", inferred_type="Bool", error="", error_line=0)
         if bname == "read String":
             return ExprResult(code="_meme_read_line(\"\")", inferred_type="String", error="", error_line=0)
         if bname == "read Int":
@@ -1163,6 +1600,75 @@ function transpile_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<Reco
         if df_path.error != "":
             return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=df_path.error, error_line=stmt.line)
         append pad + "_meme_delete_file(" + df_path.code + ")" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "append-file":
+        if stmt.child is nothing or length of stmt.children == 0:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="construct 'append-file' missing operands", error_line=stmt.line)
+        define p_res: ExprResult as transpile_expr(stmt.children[0], symbols, records, functions)
+        if p_res.error != "":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=p_res.error, error_line=stmt.line)
+        define c_res: ExprResult as transpile_expr(value of stmt.child, symbols, records, functions)
+        if c_res.error != "":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=c_res.error, error_line=stmt.line)
+        append pad + "_meme_append_file(" + p_res.code + ", " + c_res.code + ")" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "copy-file" or skind == "move-file" or skind == "rename-file":
+        if stmt.child is nothing or length of stmt.children == 0:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="construct '" + skind + "' missing operands", error_line=stmt.line)
+        define s_res: ExprResult as transpile_expr(value of stmt.child, symbols, records, functions)
+        if s_res.error != "":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=s_res.error, error_line=stmt.line)
+        define d_res: ExprResult as transpile_expr(stmt.children[0], symbols, records, functions)
+        if d_res.error != "":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=d_res.error, error_line=stmt.line)
+        define helper_fn: String as "_meme_copy_file"
+        if skind == "move-file":
+            set helper_fn to "_meme_move_file"
+        else if skind == "rename-file":
+            set helper_fn to "_meme_rename_file"
+        append pad + helper_fn + "(" + s_res.code + ", " + d_res.code + ")" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "create-dir":
+        if stmt.child is nothing:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="construct 'create-dir' has no path", error_line=stmt.line)
+        define p_res: ExprResult as transpile_expr(value of stmt.child, symbols, records, functions)
+        if p_res.error != "":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=p_res.error, error_line=stmt.line)
+        append pad + "_meme_create_directory(" + p_res.code + ")" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "change_dir":
+        if stmt.child is nothing:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="construct 'change_dir' has no path", error_line=stmt.line)
+        define p_res: ExprResult as transpile_expr(value of stmt.child, symbols, records, functions)
+        if p_res.error != "":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=p_res.error, error_line=stmt.line)
+        append pad + "_meme_change_dir(" + p_res.code + ")" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "set_env_var":
+        if stmt.child is nothing or length of stmt.children == 0:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="construct 'set_env_var' missing operands", error_line=stmt.line)
+        define vn_res: ExprResult as transpile_expr(value of stmt.child, symbols, records, functions)
+        if vn_res.error != "":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=vn_res.error, error_line=stmt.line)
+        define val_res: ExprResult as transpile_expr(stmt.children[0], symbols, records, functions)
+        if val_res.error != "":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=val_res.error, error_line=stmt.line)
+        append pad + "_meme_set_env_var(" + vn_res.code + ", " + val_res.code + ")" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "fail":
+        if stmt.child is nothing:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="construct 'fail' has no message", error_line=stmt.line)
+        define m_res: ExprResult as transpile_expr(value of stmt.child, symbols, records, functions)
+        if m_res.error != "":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=m_res.error, error_line=stmt.line)
+        append pad + "_meme_builtins.print(_meme_fmt(" + m_res.code + "))" to out_lines
+        append pad + "raise _meme_builtins.SystemExit(1)" to out_lines
         return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
 
     if skind == "record":
@@ -1722,6 +2228,58 @@ function transpile_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<Reco
 
     return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="construct '" + skind + "' is outside the transpiler subset", error_line=stmt.line)
 
+record PyModuleCollector:
+    visited: List<String>
+    order: List<String>
+    roots: List<Node>
+    error: String
+    error_line: Int
+
+function collect_py_modules_step(mod_path: String, col: PyModuleCollector, depth: Int) -> PyModuleCollector:
+    if length of string col.error > 0:
+        return col
+    if depth >= 64:
+        return PyModuleCollector(visited=col.visited, order=col.order, roots=col.roots, error="module import depth exceeded limit", error_line=1)
+    if is_symlink_path(mod_path):
+        return PyModuleCollector(visited=col.visited, order=col.order, roots=col.roots, error="Refusing to import symlinked module: " + mod_path, error_line=1)
+    define norm_p: String as normalize_file_path(mod_path)
+    for each v in col.visited:
+        if v == norm_p:
+            return col
+    define new_visited: List<String> as col.visited
+    append norm_p to new_visited
+    define cur_col: PyModuleCollector as PyModuleCollector(visited=new_visited, order=col.order, roots=col.roots, error="", error_line=0)
+
+    define m_opt: Optional<Node> as parse_file(mod_path)
+    if m_opt is nothing:
+        return PyModuleCollector(visited=cur_col.visited, order=cur_col.order, roots=cur_col.roots, error="failed to parse module file: " + mod_path, error_line=1)
+
+    define m_root: Node as value of m_opt
+    define m_dir: String as get_parent_dir(mod_path)
+    for each s in m_root.children:
+        if s.kind == "use":
+            define m_name: String as ""
+            for i from 0 to length of string s.value - 1:
+                define ch: String as char at i of s.value
+                if ch != " ":
+                    set m_name to m_name + ch
+            if m_name starts with "/":
+                return PyModuleCollector(visited=cur_col.visited, order=cur_col.order, roots=cur_col.roots, error="construct 'absolute use' is outside the transpiler subset", error_line=s.line)
+            if not is_valid_module_name(m_name):
+                return PyModuleCollector(visited=cur_col.visited, order=cur_col.order, roots=cur_col.roots, error="invalid module path: " + m_name, error_line=s.line)
+            define child_path: String as resolve_module_path(m_dir, m_name)
+            if is_symlink_path(child_path):
+                return PyModuleCollector(visited=cur_col.visited, order=cur_col.order, roots=cur_col.roots, error="Refusing to import symlinked module: " + m_name, error_line=s.line)
+            set cur_col to collect_py_modules_step(child_path, cur_col, depth + 1)
+            if length of string cur_col.error > 0:
+                return cur_col
+
+    define final_order: List<String> as cur_col.order
+    append mod_path to final_order
+    define final_roots: List<Node> as cur_col.roots
+    append m_root to final_roots
+    return PyModuleCollector(visited=cur_col.visited, order=final_order, roots=final_roots, error="", error_line=0)
+
 function transpile_file_to_result(path: String) -> TranspileResult:
     define root_opt: Optional<Node> as parse_file(path)
     if root_opt is nothing:
@@ -1732,32 +2290,7 @@ function transpile_file_to_result(path: String) -> TranspileResult:
     if op_count > 0:
         return TranspileResult(python_source="", used_modules=empty List<String>, error="construct 'opaque' is outside the transpiler subset", error_line=root.line)
 
-    for each s in root.children:
-        if s.kind == "use":
-            define m_name: String as ""
-            for i from 0 to length of string s.value - 1:
-                define ch: String as char at i of s.value
-                if ch != " ":
-                    set m_name to m_name + ch
-            if m_name starts with "/":
-                return TranspileResult(python_source="", used_modules=empty List<String>, error="construct 'absolute use' is outside the transpiler subset", error_line=s.line)
-            if not is_valid_module_name(m_name):
-                return TranspileResult(python_source="", used_modules=empty List<String>, error="invalid module path: " + m_name, error_line=s.line)
-
-    define v_res: VerifyResult as verify_file(path)
-    if length of v_res.errors > 0:
-        define first_err: TypeError as v_res.errors[0]
-        return TranspileResult(python_source="", used_modules=empty List<String>, error=first_err.message, error_line=first_err.line)
-
-    # Gather records and functions
-    define records: List<RecordDef> as empty List<RecordDef>
-    define functions: List<FnDef> as empty List<FnDef>
-    define symbols: List<VarSymbol> as empty List<VarSymbol>
     define used_modules: List<String> as empty List<String>
-
-    define parent_dir: String as get_parent_dir(path)
-
-    # Check for use statements and load imported definitions
     for each s in root.children:
         if s.kind == "use":
             define m_name: String as ""
@@ -1770,73 +2303,108 @@ function transpile_file_to_result(path: String) -> TranspileResult:
             if not is_valid_module_name(m_name):
                 return TranspileResult(python_source="", used_modules=empty List<String>, error="invalid module path: " + m_name, error_line=s.line)
             append m_name to used_modules
-            define m_path: String as resolve_module_path(parent_dir, m_name)
-            define m_node_opt: Optional<Node> as parse_file(m_path)
-            if m_node_opt is not nothing:
-                define m_root: Node as value of m_node_opt
-                for each ms in m_root.children:
-                    if ms.kind == "record":
-                        define mfdefs: List<FieldDef> as empty List<FieldDef>
-                        for each mf in ms.children:
-                            if mf.kind == "field":
-                                define mft: String as "unknown"
-                                if mf.child is not nothing:
-                                    set mft to (value of mf.child).value
-                                append FieldDef(name=mf.value, field_type=mft) to mfdefs
-                        append RecordDef(name=ms.value, fields=mfdefs) to records
-                    else if ms.kind == "function":
-                        define mp_names: List<String> as empty List<String>
-                        define mp_types: List<String> as empty List<String>
-                        define mret_t: String as "Void"
-                        if ms.child is not nothing:
-                            define msig: Node as value of ms.child
-                            define msig_val: String as msig.value
-                            if msig_val starts with "-> ":
-                                define msig_l: Int as length of string msig_val
-                                if msig_l > 3:
-                                    set mret_t to trim (slice msig_val from 3 to msig_l)
-                            for each mp in msig.children:
-                                if mp.kind == "param":
-                                    append mp.value to mp_names
-                                    define mpt: String as "unknown"
-                                    if mp.child is not nothing:
-                                        set mpt to (value of mp.child).value
-                                    append mpt to mp_types
-                        append FnDef(name=ms.value, param_names=mp_names, param_types=mp_types, ret_type=mret_t) to functions
+
+    define v_res: VerifyResult as verify_file(path)
+    if length of v_res.errors > 0:
+        define first_err: TypeError as v_res.errors[0]
+        return TranspileResult(python_source="", used_modules=empty List<String>, error=first_err.message, error_line=first_err.line)
+
+    # Gather records and functions
+    define records: List<RecordDef> as empty List<RecordDef>
+    define functions: List<FnDef> as empty List<FnDef>
+    define symbols: List<VarSymbol> as empty List<VarSymbol>
+
+    define parent_dir: String as get_parent_dir(path)
+    define mod_col: PyModuleCollector as PyModuleCollector(visited=[normalize_file_path(path)], order=empty List<String>, roots=empty List<Node>, error="", error_line=0)
+
+    # Collect transitive imported modules once in topological order
+    for each m_name in used_modules:
+        define m_path: String as resolve_module_path(parent_dir, m_name)
+        if is_symlink_path(m_path):
+            return TranspileResult(python_source="", used_modules=used_modules, error="Refusing to import symlinked module: " + m_name, error_line=1)
+        set mod_col to collect_py_modules_step(m_path, mod_col, 0)
+        if length of string mod_col.error > 0:
+            return TranspileResult(python_source="", used_modules=used_modules, error=mod_col.error, error_line=mod_col.error_line)
+
+    define p_usage: ProcessUsage as ProcessUsage(has_process_result=false, uses_run_cmd=false, uses_run_inter=false, uses_cur_dir=false, uses_chg_dir=false, uses_set_env=false, uses_rl_opt=false, uses_input=false)
+    for each m_root in mod_col.roots:
+        set p_usage to scan_node_process_usage(m_root, p_usage)
+    set p_usage to scan_node_process_usage(root, p_usage)
+    if p_usage.has_process_result:
+        for each br in builtin_record_defs():
+            append br to records
+
+    for each m_root in mod_col.roots:
+        for each ms in m_root.children:
+            if ms.kind == "record":
+                if not has_record(records, ms.value):
+                    define mfdefs: List<FieldDef> as empty List<FieldDef>
+                    for each mf in ms.children:
+                        if mf.kind == "field":
+                            define mft: String as "unknown"
+                            if mf.child is not nothing:
+                                set mft to (value of mf.child).value
+                            append FieldDef(name=mf.value, field_type=mft) to mfdefs
+                    append RecordDef(name=ms.value, fields=mfdefs) to records
+            else if ms.kind == "function":
+                if find_function(functions, ms.value) is nothing:
+                    define mp_names: List<String> as empty List<String>
+                    define mp_types: List<String> as empty List<String>
+                    define mret_t: String as "Void"
+                    if ms.child is not nothing:
+                        define msig: Node as value of ms.child
+                        define msig_val: String as msig.value
+                        if msig_val starts with "-> ":
+                            define msig_l: Int as length of string msig_val
+                            if msig_l > 3:
+                                set mret_t to trim (slice msig_val from 3 to msig_l)
+                        for each mp in msig.children:
+                            if mp.kind == "param":
+                                append mp.value to mp_names
+                                define mpt: String as "unknown"
+                                if mp.child is not nothing:
+                                    set mpt to (value of mp.child).value
+                                append mpt to mp_types
+                    append FnDef(name=ms.value, param_names=mp_names, param_types=mp_types, ret_type=mret_t) to functions
 
     # Also register top-level records and functions in current file
     for each s in root.children:
         if s.kind == "record":
-            define fdefs: List<FieldDef> as empty List<FieldDef>
-            for each f in s.children:
-                if f.kind == "field":
-                    define ft: String as "unknown"
-                    if f.child is not nothing:
-                        set ft to (value of f.child).value
-                    append FieldDef(name=f.value, field_type=ft) to fdefs
-            append RecordDef(name=s.value, fields=fdefs) to records
+            if not has_record(records, s.value):
+                define fdefs: List<FieldDef> as empty List<FieldDef>
+                for each f in s.children:
+                    if f.kind == "field":
+                        define ft: String as "unknown"
+                        if f.child is not nothing:
+                            set ft to (value of f.child).value
+                        append FieldDef(name=f.value, field_type=ft) to fdefs
+                append RecordDef(name=s.value, fields=fdefs) to records
         else if s.kind == "function":
-            define p_names: List<String> as empty List<String>
-            define p_types: List<String> as empty List<String>
-            define ret_t: String as "Void"
-            if s.child is not nothing:
-                define sig: Node as value of s.child
-                define sig_val: String as sig.value
-                if sig_val starts with "-> ":
-                    define sig_l: Int as length of string sig_val
-                    if sig_l > 3:
-                        set ret_t to trim (slice sig_val from 3 to sig_l)
-                for each p in sig.children:
-                    if p.kind == "param":
-                        append p.value to p_names
-                        define pt: String as "unknown"
-                        if p.child is not nothing:
-                            set pt to (value of p.child).value
-                        append pt to p_types
-            append FnDef(name=s.value, param_names=p_names, param_types=p_types, ret_type=ret_t) to functions
+            if find_function(functions, s.value) is nothing:
+                define p_names: List<String> as empty List<String>
+                define p_types: List<String> as empty List<String>
+                define ret_t: String as "Void"
+                if s.child is not nothing:
+                    define sig: Node as value of s.child
+                    define sig_val: String as sig.value
+                    if sig_val starts with "-> ":
+                        define sig_l: Int as length of string sig_val
+                        if sig_l > 3:
+                            set ret_t to trim (slice sig_val from 3 to sig_l)
+                    for each p in sig.children:
+                        if p.kind == "param":
+                            append p.value to p_names
+                            define pt: String as "unknown"
+                            if p.child is not nothing:
+                                set pt to (value of p.child).value
+                            append pt to p_types
+                append FnDef(name=s.value, param_names=p_names, param_types=p_types, ret_type=ret_t) to functions
 
     # Generate records
-    define out_lines: List<String> as get_prelude()
+    define use_subproc: Bool as p_usage.uses_run_cmd or p_usage.uses_run_inter
+    define out_lines: List<String> as get_py_prelude(use_subproc)
+    for each l in get_py_process_helpers(p_usage.uses_run_cmd, p_usage.uses_run_inter, p_usage.uses_cur_dir, p_usage.uses_chg_dir, p_usage.uses_set_env, p_usage.uses_rl_opt, p_usage.uses_input):
+        append l to out_lines
     for each r in records:
         define r_lines: List<String> as emit_record_definition(r)
         for each l in r_lines:
@@ -1847,20 +2415,14 @@ function transpile_file_to_result(path: String) -> TranspileResult:
     define body_lines: List<String> as empty List<String>
 
     # If imported modules had functions, emit them inside main()
-    for each s in root.children:
-        if s.kind == "use":
-            define m_name: String as s.value
-            define m_path: String as resolve_module_path(parent_dir, m_name)
-            define m_node_opt: Optional<Node> as parse_file(m_path)
-            if m_node_opt is not nothing:
-                define m_root: Node as value of m_node_opt
-                for each ms in m_root.children:
-                    if ms.kind == "function":
-                        define sub_res: StmtResult as transpile_stmt(ms, symbols, records, functions, 1)
-                        if length of string sub_res.error > 0:
-                            return TranspileResult(python_source="", used_modules=used_modules, error=sub_res.error, error_line=sub_res.error_line)
-                        for each l in sub_res.lines:
-                            append l to body_lines
+    for each m_root in mod_col.roots:
+        for each ms in m_root.children:
+            if ms.kind == "function":
+                define sub_res: StmtResult as transpile_stmt(ms, symbols, records, functions, 1)
+                if length of string sub_res.error > 0:
+                    return TranspileResult(python_source="", used_modules=used_modules, error=sub_res.error, error_line=sub_res.error_line)
+                for each l in sub_res.lines:
+                    append l to body_lines
 
     # First functions in current file
     for each s in root.children:

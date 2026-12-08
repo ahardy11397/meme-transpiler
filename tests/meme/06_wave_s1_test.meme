@@ -1,0 +1,179 @@
+# 06_wave_s1_test.meme - Wave S1 regression tests for Python transpiler
+use ../../ast
+use ../../lexer
+use ../../expr
+use ../../stmt
+use ../../checker
+use ../../transpile
+
+test wave_s1_codegen_and_checks:
+    create directory "tests/tmp"
+
+    # 1. Positive: all 7 Wave S1 constructs + ProcessResult record
+    define prog_ok: String as "function lazy_fb() -> String:\n    return \"eof\"\ndefine fb: ProcessResult as ProcessResult(exit_code=-1, stdout=\"\", stderr=\"\")\ndefine cmd as run command [\"printf\", \"ok\"]\ndefine r: ProcessResult as value of cmd or else fb\ndefine rc as run interactive [\"true\"]\ndefine cwd: String as current directory\ndefine tried: Bool as try change directory cwd\nchange directory cwd\nset environment variable \"MEME_PY_S1\" to \"val\"\nset environment var \"MEME_PY_S1_B\" to \"val2\"\ndefine ln_opt: Optional<String> as read line or else nothing\ndefine ln_fb: String as read line or else lazy_fb()\nprint r.exit_code, r.stdout, rc or else -1, tried, ln_opt is nothing, ln_fb\n"
+    write file "tests/tmp/s1_ok.meme" with prog_ok
+    define res_ok: TranspileResult as transpile_file_to_result("tests/tmp/s1_ok.meme")
+    assert length of string res_ok.error == 0
+    assert res_ok.python_source contains "import subprocess as _meme_subprocess"
+    assert res_ok.python_source contains "class ProcessResult:"
+    assert res_ok.python_source contains "def _meme_run_command("
+    assert res_ok.python_source contains "def _meme_run_interactive("
+    assert res_ok.python_source contains "def _meme_current_dir("
+    assert res_ok.python_source contains "def _meme_try_change_dir("
+    assert res_ok.python_source contains "def _meme_change_dir("
+    assert res_ok.python_source contains "def _meme_set_env_var("
+    assert res_ok.python_source contains "def _meme_read_line_opt("
+    assert res_ok.python_source contains "_meme_unwrap_or_else(_meme_read_line_opt(\"\"), lambda: lazy_fb())"
+
+    # 2. Standalone ProcessResult without run command (dataclass + JSON, no subprocess)
+    define prog_rec: String as "record JobWrap:\n    label: String\n    res: ProcessResult\ndefine r: ProcessResult as ProcessResult(exit_code=0, stdout=\"hi\", stderr=\"\")\ndefine list rs as [r]\ndefine j: JobWrap as JobWrap(label=\"a\", res=r)\nwrite r as json to file \"tests/tmp/pr.json\"\ndefine r2: Optional<ProcessResult> as read json record ProcessResult from file \"tests/tmp/pr.json\" or else nothing\nprint length of rs, j.res.stdout, r2 is not nothing\n"
+    write file "tests/tmp/s1_rec.meme" with prog_rec
+    define res_rec: TranspileResult as transpile_file_to_result("tests/tmp/s1_rec.meme")
+    assert length of string res_rec.error == 0
+    assert res_rec.python_source contains "class ProcessResult:"
+    assert res_rec.python_source contains "_meme_parse_record_ProcessResult"
+    assert res_rec.python_source contains "_meme_serialize_json_record_ProcessResult"
+    assert not (res_rec.python_source contains "import subprocess as _meme_subprocess")
+    assert not (res_rec.python_source contains "def _meme_run_command(")
+
+    # 3. Lazy omission on plain program without Wave S1 constructs
+    define prog_plain: String as "print \"plain\"\n"
+    write file "tests/tmp/s1_plain.meme" with prog_plain
+    define res_plain: TranspileResult as transpile_file_to_result("tests/tmp/s1_plain.meme")
+    assert length of string res_plain.error == 0
+    assert not (res_plain.python_source contains "import subprocess as _meme_subprocess")
+    assert not (res_plain.python_source contains "class ProcessResult:")
+    assert not (res_plain.python_source contains "def _meme_run_command(")
+    assert not (res_plain.python_source contains "def _meme_run_interactive(")
+    assert not (res_plain.python_source contains "def _meme_current_dir(")
+    assert not (res_plain.python_source contains "def _meme_change_dir(")
+    assert not (res_plain.python_source contains "def _meme_set_env_var(")
+    assert not (res_plain.python_source contains "def _meme_read_line_opt(")
+
+    # 4. Transitive module usage triggers lazy ProcessResult + subprocess helpers
+    create directory "tests/tmp/s1_mod"
+    write file "tests/tmp/s1_mod/helper.meme" with "function ping() -> Optional<ProcessResult>:\n    return run command [\"true\"]\n"
+    write file "tests/tmp/s1_mod/main.meme" with "use helper\ndefine p as ping()\nprint p is not nothing\n"
+    define res_mod: TranspileResult as transpile_file_to_result("tests/tmp/s1_mod/main.meme")
+    assert length of string res_mod.error == 0
+    assert res_mod.python_source contains "import subprocess as _meme_subprocess"
+    assert res_mod.python_source contains "class ProcessResult:"
+    assert res_mod.python_source contains "def _meme_run_command("
+
+    # 5. Negative static verification checks
+    write file "tests/tmp/s1_err_redef.meme" with "record ProcessResult:\n    code: Int\n"
+    define chk_redef: VerifyResult as verify_file("tests/tmp/s1_err_redef.meme")
+    assert length of chk_redef.errors > 0
+    assert chk_redef.errors[0].message contains "cannot redefine built-in record ProcessResult"
+
+    create directory "tests/tmp/s1_err_mod"
+    write file "tests/tmp/s1_err_mod/bad.meme" with "record ProcessResult:\n    code: Int\n"
+    write file "tests/tmp/s1_err_mod/main.meme" with "use bad\nprint \"ok\"\n"
+    define chk_mod_redef: VerifyResult as verify_file("tests/tmp/s1_err_mod/main.meme")
+    assert length of chk_mod_redef.errors > 0
+    assert chk_mod_redef.errors[0].message contains "cannot redefine built-in record ProcessResult"
+
+    write file "tests/tmp/s1_err_cmd.meme" with "define r as run command \"echo\"\n"
+    assert length of (verify_file("tests/tmp/s1_err_cmd.meme")).errors > 0
+
+    write file "tests/tmp/s1_err_inter.meme" with "define r as run interactive 42\n"
+    assert length of (verify_file("tests/tmp/s1_err_inter.meme")).errors > 0
+
+    write file "tests/tmp/s1_err_cd.meme" with "change directory 123\n"
+    assert length of (verify_file("tests/tmp/s1_err_cd.meme")).errors > 0
+
+    write file "tests/tmp/s1_err_tcd.meme" with "define b as try change directory 123\n"
+    assert length of (verify_file("tests/tmp/s1_err_tcd.meme")).errors > 0
+
+    write file "tests/tmp/s1_err_env.meme" with "set environment variable 123 to \"v\"\n"
+    assert length of (verify_file("tests/tmp/s1_err_env.meme")).errors > 0
+
+    write file "tests/tmp/s1_err_rl.meme" with "define s as read line or else 42\n"
+    assert length of (verify_file("tests/tmp/s1_err_rl.meme")).errors > 0
+
+    # 6. Batch 5: unbuffered _meme_read_line gated by uses_input + flush/OSError/EINTR/closed-stdin guards
+    assert not (res_plain.python_source contains "def _meme_read_line(")
+    assert not (res_ok.python_source contains "def _meme_read_line(")
+    assert res_ok.python_source contains "if _meme_sys.stdout is not None:"
+    assert res_ok.python_source contains "_meme_sys.stdout.write(prompt)"
+    assert res_ok.python_source contains "_meme_sys.stderr.flush()"
+    assert res_ok.python_source contains "import errno as _meme_errno"
+    assert res_ok.python_source contains "_e.errno == _meme_errno.EINTR"
+    assert res_ok.python_source contains "if _meme_sys.stdin is None:"
+    assert res_ok.python_source contains "_fd = 0"
+
+    define prog_inp: String as "define s: String as read String\ndefine n: Int as read Int\ndefine f: Float as read Float\ndefine b: Bool as read Bool\nprint s, n, f, b\n"
+    write file "tests/tmp/s1_inp.meme" with prog_inp
+    define res_inp: TranspileResult as transpile_file_to_result("tests/tmp/s1_inp.meme")
+    assert length of string res_inp.error == 0
+    assert res_inp.python_source contains "def _meme_read_line_opt(prompt: str = ''):"
+    assert res_inp.python_source contains "def _meme_read_line(prompt: str = '') -> str:"
+    assert res_inp.python_source contains "_meme_os.read(_fd, 1)"
+    assert not (res_inp.python_source contains "_meme_builtins.input(")
+
+    # 7. Batch 5: abs symlink ancestor + hardened delete_file generation checks
+    assert not (res_plain.python_source contains "or _meme_os.path.isabs(p)")
+    assert res_plain.python_source contains "def _meme_has_symlink_ancestor(p: str) -> bool:"
+    assert res_plain.python_source contains "if not _p or _p.endswith('/') or _meme_has_symlink_ancestor(_p) or _meme_os.path.islink(_p):"
+    assert res_plain.python_source contains "_meme_stat.S_ISREG(_meme_os.lstat(_p).st_mode)"
+    assert res_plain.python_source contains "_meme_os.unlink(_p)"
+
+    # 8. Batch 5: cfg.slice .slice guard from synced stmt.meme/expr.meme
+    define prog_slice: String as "record Cfg:\n    slice: String\ndefine cfg: Cfg as Cfg(slice=\"init.txt\")\nset cfg.slice to slice \"xxs1_slice_out.txt\" from 2 to 18\nwrite file \"tests/tmp/s1_slice_src.txt\" with \"ok\"\ncopy file \"tests/tmp/s1_slice_src.txt\" to cfg.slice\nappend \"!\" to file cfg.slice\ndefine alt: Cfg as Cfg(slice=\"unused.txt\")\nset alt.slice to \"s1_mv_dst.txt\"\nmove file cfg.slice to alt.slice\nprint alt.slice\n"
+    write file "tests/tmp/s1_slice.meme" with prog_slice
+    define res_slice: TranspileResult as transpile_file_to_result("tests/tmp/s1_slice.meme")
+    assert length of string res_slice.error == 0
+    assert res_slice.python_source contains "cfg.slice = "
+    assert res_slice.python_source contains "_meme_move_file(cfg.slice, alt.slice)"
+
+    # 9. Batch 5: module symlink rejection (direct file, symlinked dir, transitive, collector)
+    create directory "tests/tmp/s1_sym/real_sub"
+    write file "tests/tmp/s1_sym/real_mod.meme" with "function greet() -> String:\n    return \"hi\"\n"
+    write file "tests/tmp/s1_sym/real_sub/sub_mod.meme" with "function greet() -> String:\n    return \"sub_hi\"\n"
+    write file "tests/tmp/s1_sym/real_sub/main_dir.meme" with "use sub_mod\nprint greet()\n"
+    write file "tests/tmp/s1_sym/main_file.meme" with "use sym_mod\nprint greet()\n"
+    write file "tests/tmp/s1_sym/trans_wrap.meme" with "use sym_mod\nfunction wrap_greet() -> String:\n    return greet()\n"
+    write file "tests/tmp/s1_sym/main_trans.meme" with "use trans_wrap\nprint wrap_greet()\n"
+    define ln_f: Optional<ProcessResult> as run command ["ln", "-sf", "real_mod.meme", "tests/tmp/s1_sym/sym_mod.meme"]
+    assert ln_f is not nothing and (value of ln_f).exit_code == 0
+    define ln_d: Optional<ProcessResult> as run command ["ln", "-sfn", "real_sub", "tests/tmp/s1_sym/sym_sub"]
+    assert ln_d is not nothing and (value of ln_d).exit_code == 0
+
+    define chk_sym_f: VerifyResult as verify_file("tests/tmp/s1_sym/main_file.meme")
+    assert length of chk_sym_f.errors > 0
+    assert chk_sym_f.errors[0].message contains "Refusing to import symlinked module: sym_mod"
+    define res_sym_f: TranspileResult as transpile_file_to_result("tests/tmp/s1_sym/main_file.meme")
+    assert res_sym_f.error contains "Refusing to import symlinked module: sym_mod"
+
+    define chk_sym_d: VerifyResult as verify_file("tests/tmp/s1_sym/sym_sub/main_dir.meme")
+    assert length of chk_sym_d.errors > 0
+    assert chk_sym_d.errors[0].message contains "Refusing to import symlinked module: sub_mod"
+    define res_sym_d: TranspileResult as transpile_file_to_result("tests/tmp/s1_sym/sym_sub/main_dir.meme")
+    assert res_sym_d.error contains "Refusing to import symlinked module: sub_mod"
+
+    define res_sym_t: TranspileResult as transpile_file_to_result("tests/tmp/s1_sym/main_trans.meme")
+    assert res_sym_t.error contains "Refusing to import symlinked module: sym_mod"
+
+    define col_init: PyModuleCollector as PyModuleCollector(visited=empty List<String>, order=empty List<String>, roots=empty List<Node>, error="", error_line=0)
+    define col_sym: PyModuleCollector as collect_py_modules_step("tests/tmp/s1_sym/sym_mod.meme", col_init, 0)
+    assert col_sym.error contains "Refusing to import symlinked module:"
+
+    define rm_sym: Optional<ProcessResult> as run command ["rm", "-rf", "tests/tmp/s1_sym"]
+    assert rm_sym is not nothing and (value of rm_sym).exit_code == 0
+
+    delete file "tests/tmp/s1_ok.meme"
+    delete file "tests/tmp/s1_rec.meme"
+    delete file "tests/tmp/s1_plain.meme"
+    delete file "tests/tmp/s1_inp.meme"
+    delete file "tests/tmp/s1_slice.meme"
+    delete file "tests/tmp/s1_mod/helper.meme"
+    delete file "tests/tmp/s1_mod/main.meme"
+    delete file "tests/tmp/s1_err_redef.meme"
+    delete file "tests/tmp/s1_err_mod/bad.meme"
+    delete file "tests/tmp/s1_err_mod/main.meme"
+    delete file "tests/tmp/s1_err_cmd.meme"
+    delete file "tests/tmp/s1_err_inter.meme"
+    delete file "tests/tmp/s1_err_cd.meme"
+    delete file "tests/tmp/s1_err_tcd.meme"
+    delete file "tests/tmp/s1_err_env.meme"
+    delete file "tests/tmp/s1_err_rl.meme"
