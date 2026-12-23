@@ -1021,7 +1021,11 @@ function get_py_terminal_helpers(use_raw_mode: Bool, use_is_terminal: Bool, use_
         append "        _ms = _meme_builtins.int(timeout_ms)" to lines
         append "        if _ms < 0:" to lines
         append "            _ms = 0" to lines
-        append "        _deadline = _meme_time.monotonic() + (_ms / 1000.0)" to lines
+        append "        if _ms > 9223372036854:" to lines
+        append "            _has_to = False" to lines
+        append "            _deadline = 0.0" to lines
+        append "        else:" to lines
+        append "            _deadline = _meme_time.monotonic() + (_ms / 1000.0)" to lines
         append "    _poller = _meme_select.poll() if _meme_builtins.hasattr(_meme_select, 'poll') else None" to lines
         append "    if _poller is not None:" to lines
         append "        try:" to lines
@@ -1041,6 +1045,9 @@ function get_py_terminal_helpers(use_raw_mode: Bool, use_is_terminal: Bool, use_
         append "                if not _evs:" to lines
         append "                    if _has_to and _meme_time.monotonic() < _deadline:" to lines
         append "                        continue" to lines
+        append "                    return None" to lines
+        append "                _ev = _evs[0][1]" to lines
+        append "                if (_ev & (_meme_select.POLLERR | _meme_select.POLLNVAL)) or ((_ev & _meme_select.POLLHUP) and not (_ev & _meme_select.POLLIN)):" to lines
         append "                    return None" to lines
         append "            else:" to lines
         append "                _sel_s = None if _wait_s is None else _meme_builtins.min(_wait_s, 2147483.647)" to lines
@@ -1132,10 +1139,11 @@ function get_py_terminal_helpers(use_raw_mode: Bool, use_is_terminal: Bool, use_
         append "" to lines
     if use_sleep_ms:
         append "def _meme_sleep_ms(ms: int) -> None:" to lines
-        append "    _ms = _meme_builtins.int(ms)" to lines
-        append "    if _ms <= 0:" to lines
-        append "        return" to lines
-        append "    _meme_time.sleep(_ms / 1000.0)" to lines
+        append "    _rem = _meme_builtins.int(ms)" to lines
+        append "    while _rem > 0:" to lines
+        append "        _chunk = 86400000 if _rem > 86400000 else _rem" to lines
+        append "        _meme_time.sleep(_chunk / 1000.0)" to lines
+        append "        _rem -= _chunk" to lines
         append "" to lines
     return lines
 
@@ -2241,32 +2249,8 @@ function transpile_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<Reco
                 append pad + "_meme_list_remove(" + py_ident(tgt) + ", " + val_code + ")" to out_lines
         return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
 
-    if skind == "print":
-        define arg_codes: List<String> as empty List<String>
-        for each a in stmt.children:
-            define a_res: ExprResult as transpile_expr(a, symbols, records, functions)
-            if length of string a_res.error > 0:
-                return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=a_res.error, error_line=a_res.error_line)
-            append "_meme_fmt(" + a_res.code + ")" to arg_codes
-        define joined: String as join_comma(arg_codes)
-        append pad + "_meme_builtins.print(" + joined + ")" to out_lines
-        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
-
-    if skind == "print-err":
-        define arg_codes: List<String> as empty List<String>
-        for each a in stmt.children:
-            define a_res: ExprResult as transpile_expr(a, symbols, records, functions)
-            if length of string a_res.error > 0:
-                return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=a_res.error, error_line=a_res.error_line)
-            append "_meme_fmt(" + a_res.code + ")" to arg_codes
-        define joined: String as join_comma(arg_codes)
-        if length of string joined > 0:
-            set joined to joined + ", "
-        append pad + "_meme_builtins.print(" + joined + "file=_meme_sys.stderr)" to out_lines
-        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
-
-    if skind == "print-raw":
-        if length of stmt.children == 0:
+    if skind == "print" or skind == "print-err" or skind == "print-raw":
+        if skind == "print-raw" and length of stmt.children == 0:
             return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="`print without newline` requires at least one expression", error_line=stmt.line)
         define arg_codes: List<String> as empty List<String>
         for each a in stmt.children:
@@ -2275,7 +2259,14 @@ function transpile_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<Reco
                 return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=a_res.error, error_line=a_res.error_line)
             append "_meme_fmt(" + a_res.code + ")" to arg_codes
         define joined: String as join_comma(arg_codes)
-        append pad + "_meme_builtins.print(" + joined + ", end='', flush=True)" to out_lines
+        if skind == "print-err":
+            if length of string joined > 0:
+                set joined to joined + ", "
+            append pad + "_meme_builtins.print(" + joined + "file=_meme_sys.stderr)" to out_lines
+        else if skind == "print-raw":
+            append pad + "_meme_builtins.print(" + joined + ", end='', flush=True)" to out_lines
+        else:
+            append pad + "_meme_builtins.print(" + joined + ")" to out_lines
         return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
 
     if skind == "if":
