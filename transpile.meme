@@ -59,6 +59,12 @@ record ProcessUsage:
     uses_set_env: Bool
     uses_rl_opt: Bool
     uses_input: Bool
+    has_terminal_size: Bool
+    uses_raw_mode: Bool
+    uses_is_terminal: Bool
+    uses_terminal_size: Bool
+    uses_read_key: Bool
+    uses_sleep_ms: Bool
 
 record PyJsonDecodeResult:
     val_expr: String
@@ -184,28 +190,46 @@ function scan_node_process_usage(node: Node, u: ProcessUsage) -> ProcessUsage:
     define u_env: Bool as u.uses_set_env
     define u_rl: Bool as u.uses_rl_opt
     define u_inp: Bool as u.uses_input
+    define has_ts: Bool as u.has_terminal_size
+    define u_raw: Bool as u.uses_raw_mode
+    define u_itty: Bool as u.uses_is_terminal
+    define u_ts: Bool as u.uses_terminal_size
+    define u_rk: Bool as u.uses_read_key
+    define u_slp: Bool as u.uses_sleep_ms
     define nkind: String as node.kind
     if nkind == "type":
         if not has_pr and type_mentions_name(node.value, "ProcessResult"):
             set has_pr to true
+        if not has_ts and type_mentions_name(node.value, "TerminalSize"):
+            set has_ts to true
     else if nkind == "signature":
-        if not has_pr and node.value starts with "-> ":
+        if (not has_pr or not has_ts) and node.value starts with "-> ":
             define sig_len: Int as length of string node.value
-            if sig_len > 3 and type_mentions_name(slice node.value from 3 to sig_len, "ProcessResult"):
-                set has_pr to true
+            if sig_len > 3:
+                define sig_ret: String as slice node.value from 3 to sig_len
+                if not has_pr and type_mentions_name(sig_ret, "ProcessResult"):
+                    set has_pr to true
+                if not has_ts and type_mentions_name(sig_ret, "TerminalSize"):
+                    set has_ts to true
     else if nkind == "define":
-        if not has_pr:
+        if not has_pr or not has_ts:
             define cpos: Int as index of ": " in node.value
             if cpos != -1:
                 define ann_t: String as slice node.value from cpos + 2 to length of string node.value
-                if type_mentions_name(ann_t, "ProcessResult"):
+                if not has_pr and type_mentions_name(ann_t, "ProcessResult"):
                     set has_pr to true
+                if not has_ts and type_mentions_name(ann_t, "TerminalSize"):
+                    set has_ts to true
     else if nkind == "record_init":
         if node.value == "ProcessResult":
             set has_pr to true
+        else if node.value == "TerminalSize":
+            set has_ts to true
     else if nkind == "empty_collection":
         if not has_pr and type_mentions_name(node.value, "ProcessResult"):
             set has_pr to true
+        if not has_ts and type_mentions_name(node.value, "TerminalSize"):
+            set has_ts to true
     else if nkind == "builtin":
         if node.value == "run_command":
             set has_pr to true
@@ -216,24 +240,37 @@ function scan_node_process_usage(node: Node, u: ProcessUsage) -> ProcessUsage:
             set u_cur to true
         else if node.value == "try_change_dir":
             set u_chg to true
+        else if node.value == "is_terminal":
+            set u_itty to true
+        else if node.value == "terminal_size":
+            set has_ts to true
+            set u_ts to true
+        else if node.value == "read_key":
+            set u_rk to true
         else if node.value == "read_line_opt":
             set u_rl to true
         else if node.value starts with "read ":
             set u_inp to true
         else if node.value == "read_json_record: ProcessResult" or node.value == "read_json_records: ProcessResult":
             set has_pr to true
+        else if node.value == "read_json_record: TerminalSize" or node.value == "read_json_records: TerminalSize":
+            set has_ts to true
     else if nkind == "change_dir":
         set u_chg to true
     else if nkind == "set_env_var":
         set u_env to true
-    define cur: ProcessUsage as ProcessUsage(has_process_result=has_pr, uses_run_cmd=u_cmd, uses_run_inter=u_inter, uses_cur_dir=u_cur, uses_chg_dir=u_chg, uses_set_env=u_env, uses_rl_opt=u_rl, uses_input=u_inp)
+    else if nkind == "enter_raw_mode" or nkind == "exit_raw_mode":
+        set u_raw to true
+    else if nkind == "sleep_ms":
+        set u_slp to true
+    define cur: ProcessUsage as ProcessUsage(has_process_result=has_pr, uses_run_cmd=u_cmd, uses_run_inter=u_inter, uses_cur_dir=u_cur, uses_chg_dir=u_chg, uses_set_env=u_env, uses_rl_opt=u_rl, uses_input=u_inp, has_terminal_size=has_ts, uses_raw_mode=u_raw, uses_is_terminal=u_itty, uses_terminal_size=u_ts, uses_read_key=u_rk, uses_sleep_ms=u_slp)
     if node.child is not nothing:
         set cur to scan_node_process_usage(value of node.child, cur)
     for each ch in node.children:
         set cur to scan_node_process_usage(ch, cur)
     return cur
 
-function get_py_prelude(use_subprocess: Bool) -> List<String>:
+function get_py_prelude(use_subprocess: Bool, use_raw_mode: Bool, use_terminal_size: Bool, use_read_key: Bool) -> List<String>:
     define lines: List<String> as empty List<String>
     append "import builtins as _meme_builtins" to lines
     append "from dataclasses import dataclass as _meme_dataclass" to lines
@@ -251,6 +288,15 @@ function get_py_prelude(use_subprocess: Bool) -> List<String>:
     if use_subprocess:
         append "import subprocess as _meme_subprocess" to lines
         append "import signal as _meme_signal" to lines
+    if use_raw_mode or use_terminal_size:
+        append "import termios as _meme_termios" to lines
+    if use_raw_mode:
+        append "import atexit as _meme_atexit" to lines
+    if use_terminal_size:
+        append "import fcntl as _meme_fcntl" to lines
+        append "import struct as _meme_struct" to lines
+    if use_read_key:
+        append "import select as _meme_select" to lines
     append "" to lines
     append "def _meme_fmt(val):" to lines
     append "    if _meme_builtins.isinstance(val, _meme_builtins.bool):" to lines
@@ -885,6 +931,214 @@ function get_py_process_helpers(use_cmd: Bool, use_inter: Bool, use_cur_dir: Boo
         append "" to lines
     return lines
 
+function get_py_terminal_helpers(use_raw_mode: Bool, use_is_terminal: Bool, use_terminal_size: Bool, use_read_key: Bool, use_sleep_ms: Bool) -> List<String>:
+    define lines: List<String> as empty List<String>
+    if use_raw_mode:
+        append "_meme_raw_mode_active = False" to lines
+        append "_meme_orig_termios = None" to lines
+        append "_meme_raw_atexit_registered = False" to lines
+        append "" to lines
+        append "def _meme_exit_raw_mode() -> None:" to lines
+        append "    global _meme_raw_mode_active" to lines
+        append "    if not _meme_raw_mode_active:" to lines
+        append "        return" to lines
+        append "    _meme_raw_mode_active = False" to lines
+        append "    if _meme_orig_termios is not None:" to lines
+        append "        try:" to lines
+        append "            if _meme_os.isatty(0):" to lines
+        append "                _meme_termios.tcsetattr(0, _meme_termios.TCSAFLUSH, _meme_orig_termios)" to lines
+        append "        except (_meme_builtins.OSError, _meme_termios.error):" to lines
+        append "            pass" to lines
+        append "" to lines
+        append "def _meme_enter_raw_mode() -> None:" to lines
+        append "    global _meme_raw_mode_active, _meme_orig_termios, _meme_raw_atexit_registered" to lines
+        append "    if _meme_raw_mode_active:" to lines
+        append "        return" to lines
+        append "    if not _meme_os.isatty(0):" to lines
+        append "        return" to lines
+        append "    try:" to lines
+        append "        _orig = _meme_termios.tcgetattr(0)" to lines
+        append "        _raw = [_orig[0], _orig[1], _orig[2], _orig[3], _orig[4], _orig[5], _meme_builtins.list(_orig[6])]" to lines
+        append "        _raw[0] &= ~(_meme_termios.BRKINT | _meme_termios.ICRNL | _meme_termios.INPCK | _meme_termios.ISTRIP | _meme_termios.IXON)" to lines
+        append "        _raw[2] |= _meme_termios.CS8" to lines
+        append "        _raw[3] &= ~(_meme_termios.ECHO | _meme_termios.ICANON | _meme_termios.IEXTEN | _meme_termios.ISIG)" to lines
+        append "        _raw[6][_meme_termios.VMIN] = 1" to lines
+        append "        _raw[6][_meme_termios.VTIME] = 0" to lines
+        append "        _meme_termios.tcsetattr(0, _meme_termios.TCSAFLUSH, _raw)" to lines
+        append "        _meme_orig_termios = _orig" to lines
+        append "        _meme_raw_mode_active = True" to lines
+        append "        if not _meme_raw_atexit_registered:" to lines
+        append "            _meme_atexit.register(_meme_exit_raw_mode)" to lines
+        append "            _meme_raw_atexit_registered = True" to lines
+        append "    except (_meme_builtins.OSError, _meme_termios.error):" to lines
+        append "        pass" to lines
+        append "" to lines
+    if use_is_terminal:
+        append "def _meme_is_terminal() -> bool:" to lines
+        append "    try:" to lines
+        append "        return _meme_os.isatty(0) and _meme_os.isatty(1)" to lines
+        append "    except _meme_builtins.OSError:" to lines
+        append "        return False" to lines
+        append "" to lines
+    if use_terminal_size:
+        append "def _meme_terminal_size():" to lines
+        append "    for _fd in (1, 0):" to lines
+        append "        try:" to lines
+        append "            if not _meme_os.isatty(_fd):" to lines
+        append "                continue" to lines
+        append "            _buf = _meme_fcntl.ioctl(_fd, _meme_termios.TIOCGWINSZ, b'\\x00' * 8)" to lines
+        append "            _rows, _cols, _, _ = _meme_struct.unpack('HHHH', _buf)" to lines
+        append "            if _rows > 0 and _cols > 0:" to lines
+        append "                return TerminalSize(rows=_rows, cols=_cols)" to lines
+        append "        except _meme_builtins.OSError:" to lines
+        append "            continue" to lines
+        append "    return None" to lines
+        append "" to lines
+    if use_read_key:
+        append "_MEME_CSI_KEYS = {" to lines
+        append "    b'[A': 'up', b'[B': 'down', b'[C': 'right', b'[D': 'left'," to lines
+        append "    b'[H': 'home', b'[1~': 'home', b'[7~': 'home'," to lines
+        append "    b'[F': 'end', b'[4~': 'end', b'[8~': 'end'," to lines
+        append "    b'[2~': 'insert', b'[3~': 'delete'," to lines
+        append "    b'[5~': 'page_up', b'[6~': 'page_down'," to lines
+        append "    b'[Z': 'shift+tab'," to lines
+        append "    b'[11~': 'f1', b'[12~': 'f2', b'[13~': 'f3', b'[14~': 'f4'," to lines
+        append "    b'[15~': 'f5', b'[17~': 'f6', b'[18~': 'f7', b'[19~': 'f8'," to lines
+        append "    b'[20~': 'f9', b'[21~': 'f10', b'[23~': 'f11', b'[24~': 'f12'," to lines
+        append "}" to lines
+        append "_MEME_SS3_KEYS = {" to lines
+        append "    65: 'up', 66: 'down', 67: 'right', 68: 'left'," to lines
+        append "    72: 'home', 70: 'end'," to lines
+        append "    80: 'f1', 81: 'f2', 82: 'f3', 83: 'f4'," to lines
+        append "}" to lines
+        append "" to lines
+        append "def _meme_read_byte(timeout_ms):" to lines
+        append "    if timeout_ms is None:" to lines
+        append "        _has_to = False" to lines
+        append "        _deadline = 0.0" to lines
+        append "    else:" to lines
+        append "        _has_to = True" to lines
+        append "        _ms = _meme_builtins.int(timeout_ms)" to lines
+        append "        if _ms < 0:" to lines
+        append "            _ms = 0" to lines
+        append "        _deadline = _meme_time.monotonic() + (_ms / 1000.0)" to lines
+        append "    _poller = _meme_select.poll() if _meme_builtins.hasattr(_meme_select, 'poll') else None" to lines
+        append "    if _poller is not None:" to lines
+        append "        try:" to lines
+        append "            _poller.register(0, _meme_select.POLLIN)" to lines
+        append "        except (_meme_builtins.OSError, _meme_builtins.ValueError):" to lines
+        append "            return None" to lines
+        append "    while True:" to lines
+        append "        if _has_to:" to lines
+        append "            _rem = _deadline - _meme_time.monotonic()" to lines
+        append "            _wait_s = 0.0 if _rem <= 0.0 else _rem" to lines
+        append "        else:" to lines
+        append "            _wait_s = None" to lines
+        append "        try:" to lines
+        append "            if _poller is not None:" to lines
+        append "                _wait_ms = -1 if _wait_s is None else (2147483647 if _wait_s >= 2147483.647 else _meme_builtins.min(2147483647, _meme_builtins.int(_wait_s * 1000.0 + 0.999999)))" to lines
+        append "                _evs = _poller.poll(_wait_ms)" to lines
+        append "                if not _evs:" to lines
+        append "                    if _has_to and _meme_time.monotonic() < _deadline:" to lines
+        append "                        continue" to lines
+        append "                    return None" to lines
+        append "            else:" to lines
+        append "                _sel_s = None if _wait_s is None else _meme_builtins.min(_wait_s, 2147483.647)" to lines
+        append "                _r, _, _ = _meme_select.select([0], [], [], _sel_s)" to lines
+        append "                if not _r:" to lines
+        append "                    if _has_to and _meme_time.monotonic() < _deadline:" to lines
+        append "                        continue" to lines
+        append "                    return None" to lines
+        append "            _ch = _meme_os.read(0, 1)" to lines
+        append "        except _meme_builtins.OSError as _e:" to lines
+        append "            if _e.errno in (_meme_errno.EINTR, _meme_errno.EAGAIN, _meme_errno.EWOULDBLOCK):" to lines
+        append "                if _has_to and _meme_time.monotonic() >= _deadline:" to lines
+        append "                    return None" to lines
+        append "                continue" to lines
+        append "            return None" to lines
+        append "        except _meme_builtins.ValueError:" to lines
+        append "            return None" to lines
+        append "        if not _ch:" to lines
+        append "            return None" to lines
+        append "        return _ch[0]" to lines
+        append "" to lines
+        append "def _meme_read_key(timeout_ms):" to lines
+        append "    _b0 = _meme_read_byte(timeout_ms)" to lines
+        append "    if _b0 is None:" to lines
+        append "        return None" to lines
+        append "    if _b0 in (0x0D, 0x0A):" to lines
+        append "        return 'enter'" to lines
+        append "    if _b0 == 0x09:" to lines
+        append "        return 'tab'" to lines
+        append "    if _b0 in (0x7F, 0x08):" to lines
+        append "        return 'backspace'" to lines
+        append "    if _b0 == 0x00:" to lines
+        append "        return 'ctrl+space'" to lines
+        append "    if 0x01 <= _b0 <= 0x1A:" to lines
+        append "        return 'ctrl+' + _meme_builtins.chr(_b0 + 0x60)" to lines
+        append "    if _b0 == 0x1B:" to lines
+        append "        _b1 = _meme_read_byte(25)" to lines
+        append "        if _b1 is None:" to lines
+        append "            return 'escape'" to lines
+        append "        if _b1 == 0x5B:" to lines
+        append "            _seq = _meme_builtins.bytearray([0x5B])" to lines
+        append "            while _meme_builtins.len(_seq) < 16:" to lines
+        append "                _nb = _meme_read_byte(25)" to lines
+        append "                if _nb is None:" to lines
+        append "                    break" to lines
+        append "                _seq.append(_nb)" to lines
+        append "                if 0x40 <= _nb <= 0x7E:" to lines
+        append "                    break" to lines
+        append "            if _meme_builtins.len(_seq) == 1:" to lines
+        append "                return 'alt+['" to lines
+        append "            return _MEME_CSI_KEYS.get(_meme_builtins.bytes(_seq), 'unknown')" to lines
+        append "        if _b1 == 0x4F:" to lines
+        append "            _b2 = _meme_read_byte(25)" to lines
+        append "            if _b2 is None:" to lines
+        append "                return 'alt+O'" to lines
+        append "            return _MEME_SS3_KEYS.get(_b2, 'unknown')" to lines
+        append "        if 0x20 <= _b1 <= 0x7E:" to lines
+        append "            return 'alt+' + _meme_builtins.chr(_b1)" to lines
+        append "        return 'unknown'" to lines
+        append "    if 0x20 <= _b0 <= 0x7E:" to lines
+        append "        return _meme_builtins.chr(_b0)" to lines
+        append "    if 0xC2 <= _b0 <= 0xF4:" to lines
+        append "        if _b0 <= 0xDF:" to lines
+        append "            _need = 2" to lines
+        append "        elif _b0 <= 0xEF:" to lines
+        append "            _need = 3" to lines
+        append "        else:" to lines
+        append "            _need = 4" to lines
+        append "        _bs = _meme_builtins.bytearray([_b0])" to lines
+        append "        for _ in _meme_builtins.range(_need - 1):" to lines
+        append "            _nb = _meme_read_byte(25)" to lines
+        append "            if _nb is None or (_nb & 0xC0) != 0x80:" to lines
+        append "                return 'unknown'" to lines
+        append "            _bs.append(_nb)" to lines
+        append "        if _need == 2:" to lines
+        append "            _cp = ((_bs[0] & 0x1F) << 6) | (_bs[1] & 0x3F)" to lines
+        append "            if _cp < 0x80 or _cp > 0x7FF:" to lines
+        append "                return 'unknown'" to lines
+        append "        elif _need == 3:" to lines
+        append "            _cp = ((_bs[0] & 0x0F) << 12) | ((_bs[1] & 0x3F) << 6) | (_bs[2] & 0x3F)" to lines
+        append "            if _cp < 0x800 or _cp > 0xFFFF or (0xD800 <= _cp <= 0xDFFF):" to lines
+        append "                return 'unknown'" to lines
+        append "        else:" to lines
+        append "            _cp = ((_bs[0] & 0x07) << 18) | ((_bs[1] & 0x3F) << 12) | ((_bs[2] & 0x3F) << 6) | (_bs[3] & 0x3F)" to lines
+        append "            if _cp < 0x10000 or _cp > 0x10FFFF:" to lines
+        append "                return 'unknown'" to lines
+        append "        return _bs.decode('utf-8')" to lines
+        append "    return 'unknown'" to lines
+        append "" to lines
+    if use_sleep_ms:
+        append "def _meme_sleep_ms(ms: int) -> None:" to lines
+        append "    _ms = _meme_builtins.int(ms)" to lines
+        append "    if _ms <= 0:" to lines
+        append "        return" to lines
+        append "    _meme_time.sleep(_ms / 1000.0)" to lines
+        append "" to lines
+    return lines
+
 function emit_py_json_decode_val(val_var: String, ft: String, indent: String, tag: String) -> PyJsonDecodeResult:
     define out: List<String> as empty List<String>
     if ft == "Int":
@@ -1465,6 +1719,17 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
             return ExprResult(code="_meme_builtins.int(_meme_time.time())", inferred_type="Int", error="", error_line=0)
         if bname == "current_dir":
             return ExprResult(code="_meme_current_dir()", inferred_type="String", error="", error_line=0)
+        if bname == "is_terminal":
+            return ExprResult(code="_meme_is_terminal()", inferred_type="Bool", error="", error_line=0)
+        if bname == "terminal_size":
+            return ExprResult(code="_meme_terminal_size()", inferred_type="Optional<TerminalSize>", error="", error_line=0)
+        if bname == "read_key":
+            if expr.child is nothing:
+                return ExprResult(code="_meme_read_key(None)", inferred_type="Optional<String>", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            return ExprResult(code="_meme_read_key(" + t_res.code + ")", inferred_type="Optional<String>", error="", error_line=0)
         if bname == "read_line_opt":
             return ExprResult(code="_meme_read_line_opt(\"\")", inferred_type="Optional<String>", error="", error_line=0)
         if bname == "run_command":
@@ -1729,6 +1994,23 @@ function transpile_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<Reco
         append pad + "_meme_set_env_var(" + vn_res.code + ", " + val_res.code + ")" to out_lines
         return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
 
+    if skind == "enter_raw_mode":
+        append pad + "_meme_enter_raw_mode()" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "exit_raw_mode":
+        append pad + "_meme_exit_raw_mode()" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "sleep_ms":
+        if stmt.child is nothing:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="`sleep_ms` duration must be Int", error_line=stmt.line)
+        define d_res: ExprResult as transpile_expr(value of stmt.child, symbols, records, functions)
+        if d_res.error != "":
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=d_res.error, error_line=d_res.error_line)
+        append pad + "_meme_sleep_ms(" + d_res.code + ")" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
     if skind == "fail":
         if stmt.child is nothing:
             return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="construct 'fail' has no message", error_line=stmt.line)
@@ -1981,6 +2263,19 @@ function transpile_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<Reco
         if length of string joined > 0:
             set joined to joined + ", "
         append pad + "_meme_builtins.print(" + joined + "file=_meme_sys.stderr)" to out_lines
+        return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
+
+    if skind == "print-raw":
+        if length of stmt.children == 0:
+            return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="`print without newline` requires at least one expression", error_line=stmt.line)
+        define arg_codes: List<String> as empty List<String>
+        for each a in stmt.children:
+            define a_res: ExprResult as transpile_expr(a, symbols, records, functions)
+            if length of string a_res.error > 0:
+                return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error=a_res.error, error_line=a_res.error_line)
+            append "_meme_fmt(" + a_res.code + ")" to arg_codes
+        define joined: String as join_comma(arg_codes)
+        append pad + "_meme_builtins.print(" + joined + ", end='', flush=True)" to out_lines
         return StmtResult(lines=out_lines, new_symbols=out_syms, new_records=out_recs, new_functions=out_fns, used_modules=out_mods, error="", error_line=0)
 
     if skind == "if":
@@ -2390,13 +2685,16 @@ function transpile_file_to_result(path: String) -> TranspileResult:
         if length of string mod_col.error > 0:
             return TranspileResult(python_source="", used_modules=used_modules, error=mod_col.error, error_line=mod_col.error_line)
 
-    define p_usage: ProcessUsage as ProcessUsage(has_process_result=false, uses_run_cmd=false, uses_run_inter=false, uses_cur_dir=false, uses_chg_dir=false, uses_set_env=false, uses_rl_opt=false, uses_input=false)
+    define p_usage: ProcessUsage as ProcessUsage(has_process_result=false, uses_run_cmd=false, uses_run_inter=false, uses_cur_dir=false, uses_chg_dir=false, uses_set_env=false, uses_rl_opt=false, uses_input=false, has_terminal_size=false, uses_raw_mode=false, uses_is_terminal=false, uses_terminal_size=false, uses_read_key=false, uses_sleep_ms=false)
     for each m_root in mod_col.roots:
         set p_usage to scan_node_process_usage(m_root, p_usage)
     set p_usage to scan_node_process_usage(root, p_usage)
-    if p_usage.has_process_result:
+    if p_usage.has_process_result or p_usage.has_terminal_size:
         for each br in builtin_record_defs():
-            append br to records
+            if br.name == "ProcessResult" and p_usage.has_process_result and not has_record(records, br.name):
+                append br to records
+            else if br.name == "TerminalSize" and p_usage.has_terminal_size and not has_record(records, br.name):
+                append br to records
 
     for each m_root in mod_col.roots:
         for each ms in m_root.children:
@@ -2466,13 +2764,15 @@ function transpile_file_to_result(path: String) -> TranspileResult:
 
     # Generate records
     define use_subproc: Bool as p_usage.uses_run_cmd or p_usage.uses_run_inter
-    define out_lines: List<String> as get_py_prelude(use_subproc)
+    define out_lines: List<String> as get_py_prelude(use_subproc, p_usage.uses_raw_mode, p_usage.uses_terminal_size, p_usage.uses_read_key)
     for each l in get_py_process_helpers(p_usage.uses_run_cmd, p_usage.uses_run_inter, p_usage.uses_cur_dir, p_usage.uses_chg_dir, p_usage.uses_set_env, p_usage.uses_rl_opt, p_usage.uses_input):
         append l to out_lines
     for each r in records:
         define r_lines: List<String> as emit_record_definition(r)
         for each l in r_lines:
             append l to out_lines
+    for each l in get_py_terminal_helpers(p_usage.uses_raw_mode, p_usage.uses_is_terminal, p_usage.uses_terminal_size, p_usage.uses_read_key, p_usage.uses_sleep_ms):
+        append l to out_lines
 
     # Generate main()
     append "def main() -> None:" to out_lines

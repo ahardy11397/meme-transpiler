@@ -1,0 +1,126 @@
+# 07_wave_s2_test.meme - Wave S2 terminal, key input, non-newline output, and timing tests
+use ../../ast
+use ../../lexer
+use ../../expr
+use ../../stmt
+use ../../checker
+use ../../transpile
+
+test wave_s2_codegen_and_checks:
+    create directory "tests/tmp"
+
+    # 1. Non-S2 program must not emit Wave S2 imports, TerminalSize, or helpers
+    define s_plain: String as "print \"plain\"\n"
+    write file "tests/tmp/w2_plain.meme" with s_plain
+    define r_plain: TranspileResult as transpile_file_to_result("tests/tmp/w2_plain.meme")
+    assert length of string r_plain.error == 0
+    assert not (r_plain.python_source contains "import termios as _meme_termios")
+    assert not (r_plain.python_source contains "import atexit as _meme_atexit")
+    assert not (r_plain.python_source contains "import fcntl as _meme_fcntl")
+    assert not (r_plain.python_source contains "import struct as _meme_struct")
+    assert not (r_plain.python_source contains "import select as _meme_select")
+    assert not (r_plain.python_source contains "class TerminalSize:")
+    assert not (r_plain.python_source contains "def _meme_enter_raw_mode(")
+    assert not (r_plain.python_source contains "def _meme_exit_raw_mode(")
+    assert not (r_plain.python_source contains "def _meme_is_terminal(")
+    assert not (r_plain.python_source contains "def _meme_terminal_size(")
+    assert not (r_plain.python_source contains "def _meme_read_key(")
+    assert not (r_plain.python_source contains "def _meme_sleep_ms(")
+
+    # 2. Full Wave S2 program emits expected imports, dataclass, codec, and helpers
+    define s_full: String as "define enter: Int as 1\ndefine sleep: Int as 2\nprint enter, sleep\ndefine tty: Bool as is terminal\ndefine sz_opt: Optional<TerminalSize> as terminal size\ndefine sz: TerminalSize as sz_opt or else TerminalSize(rows=24, cols=80)\nprint tty, sz.rows, sz.cols\nenter raw mode\nexit raw mode\nprint without newline \"a\", 1\nsleep 0 milliseconds\nsleep 1 milliseconds\ndefine k1: String as read key or else \"none\"\ndefine k2: String as read key within 50 milliseconds or else \"none\"\nprint k1, k2\n"
+    write file "tests/tmp/w2_full.meme" with s_full
+    define r_full: TranspileResult as transpile_file_to_result("tests/tmp/w2_full.meme")
+    assert length of string r_full.error == 0
+    assert r_full.python_source contains "import termios as _meme_termios"
+    assert r_full.python_source contains "import atexit as _meme_atexit"
+    assert r_full.python_source contains "import fcntl as _meme_fcntl"
+    assert r_full.python_source contains "import struct as _meme_struct"
+    assert r_full.python_source contains "import select as _meme_select"
+    assert not (r_full.python_source contains "import subprocess as _meme_subprocess")
+    assert not (r_full.python_source contains "class ProcessResult:")
+    assert r_full.python_source contains "class TerminalSize:"
+    assert r_full.python_source contains "_meme_parse_record_TerminalSize"
+    assert r_full.python_source contains "_meme_serialize_json_record_TerminalSize"
+    assert r_full.python_source contains "_meme_atexit.register(_meme_exit_raw_mode)"
+    assert r_full.python_source contains "_meme_os.isatty(0) and _meme_os.isatty(1)"
+    assert r_full.python_source contains "_meme_termios.TIOCGWINSZ"
+    assert r_full.python_source contains "_meme_read_key(None)"
+    assert r_full.python_source contains "_meme_read_key(50)"
+    assert r_full.python_source contains "2147483647"
+    assert r_full.python_source contains "2147483.647"
+    assert r_full.python_source contains "return 'alt+['"
+    assert r_full.python_source contains "return 'alt+O'"
+    assert r_full.python_source contains "end='', flush=True"
+    assert r_full.python_source contains "def _meme_sleep_ms("
+
+    # 3. Record-only TerminalSize emits dataclass + JSON codec without terminal imports/helpers
+    define s_rec: String as "record Pane:\n    label: String\n    size: TerminalSize\ndefine s1: TerminalSize as TerminalSize(rows=24, cols=80)\ndefine list sizes as [s1]\ndefine p: Pane as Pane(label=\"main\", size=s1)\nwrite s1 as json to file \"tests/tmp/ts.json\"\ndefine s2: Optional<TerminalSize> as read json record TerminalSize from file \"tests/tmp/ts.json\" or else nothing\nprint s1.rows, length of sizes, p.size.cols, s2 is not nothing\n"
+    write file "tests/tmp/w2_rec.meme" with s_rec
+    define r_rec: TranspileResult as transpile_file_to_result("tests/tmp/w2_rec.meme")
+    assert length of string r_rec.error == 0
+    assert r_rec.python_source contains "class TerminalSize:"
+    assert r_rec.python_source contains "_meme_parse_record_TerminalSize"
+    assert r_rec.python_source contains "_meme_serialize_json_record_TerminalSize"
+    assert not (r_rec.python_source contains "class ProcessResult:")
+    assert not (r_rec.python_source contains "import termios as _meme_termios")
+    assert not (r_rec.python_source contains "import select as _meme_select")
+    assert not (r_rec.python_source contains "def _meme_terminal_size(")
+
+    # 4. read key alone does not emit termios/fcntl/struct/atexit/TerminalSize
+    write file "tests/tmp/w2_key.meme" with "define k: Optional<String> as read key within 10 milliseconds\nprint k is nothing\n"
+    define r_key: TranspileResult as transpile_file_to_result("tests/tmp/w2_key.meme")
+    assert length of string r_key.error == 0
+    assert r_key.python_source contains "import select as _meme_select"
+    assert r_key.python_source contains "def _meme_read_key("
+    assert not (r_key.python_source contains "import termios as _meme_termios")
+    assert not (r_key.python_source contains "import atexit as _meme_atexit")
+    assert not (r_key.python_source contains "import fcntl as _meme_fcntl")
+    assert not (r_key.python_source contains "import struct as _meme_struct")
+    assert not (r_key.python_source contains "class TerminalSize:")
+
+    # 5. Transitive module usage triggers lazy TerminalSize + terminal helpers
+    create directory "tests/tmp/w2_mod"
+    write file "tests/tmp/w2_mod/term_helper.meme" with "function get_sz() -> Optional<TerminalSize>:\n    return terminal size\n"
+    write file "tests/tmp/w2_mod/main.meme" with "use term_helper\ndefine sz as get_sz()\nprint sz is not nothing\n"
+    define r_mod: TranspileResult as transpile_file_to_result("tests/tmp/w2_mod/main.meme")
+    assert length of string r_mod.error == 0
+    assert r_mod.python_source contains "class TerminalSize:"
+    assert r_mod.python_source contains "import termios as _meme_termios"
+    assert r_mod.python_source contains "import fcntl as _meme_fcntl"
+    assert r_mod.python_source contains "import struct as _meme_struct"
+    assert r_mod.python_source contains "def _meme_terminal_size("
+
+    # 6. Negative static checks
+    write file "tests/tmp/w2_redef.meme" with "record TerminalSize:\n    rows: Int\n    cols: Int\n"
+    define r_redef: TranspileResult as transpile_file_to_result("tests/tmp/w2_redef.meme")
+    assert r_redef.error == "cannot redefine built-in record TerminalSize"
+
+    write file "tests/tmp/w2_tmo.meme" with "define k: Optional<String> as read key within \"fast\" milliseconds\n"
+    define r_tmo: TranspileResult as transpile_file_to_result("tests/tmp/w2_tmo.meme")
+    assert r_tmo.error == "`read_key` timeout must be Int"
+
+    write file "tests/tmp/w2_slp.meme" with "sleep \"slow\" milliseconds\n"
+    define r_slp: TranspileResult as transpile_file_to_result("tests/tmp/w2_slp.meme")
+    assert r_slp.error == "`sleep_ms` duration must be Int"
+
+    write file "tests/tmp/w2_bare.meme" with "print without newline\n"
+    define r_bare: TranspileResult as transpile_file_to_result("tests/tmp/w2_bare.meme")
+    assert r_bare.error == "`print without newline` requires at least one expression"
+
+    define s_void: String as "function noop() -> Void:\n    print \"x\"\n\nprint without newline noop()\n"
+    write file "tests/tmp/w2_void.meme" with s_void
+    define r_void: TranspileResult as transpile_file_to_result("tests/tmp/w2_void.meme")
+    assert length of string r_void.error > 0
+
+    delete file "tests/tmp/w2_plain.meme"
+    delete file "tests/tmp/w2_full.meme"
+    delete file "tests/tmp/w2_rec.meme"
+    delete file "tests/tmp/w2_key.meme"
+    delete file "tests/tmp/w2_mod/term_helper.meme"
+    delete file "tests/tmp/w2_mod/main.meme"
+    delete file "tests/tmp/w2_redef.meme"
+    delete file "tests/tmp/w2_tmo.meme"
+    delete file "tests/tmp/w2_slp.meme"
+    delete file "tests/tmp/w2_bare.meme"
+    delete file "tests/tmp/w2_void.meme"
