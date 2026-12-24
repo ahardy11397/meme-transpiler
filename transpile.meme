@@ -1401,6 +1401,20 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
         define vt: String as map_val_type_of(tgt_res.inferred_type)
         return ExprResult(code="(" + tgt_res.code + ".get(" + key_res.code + ", " + def_res.code + "))", inferred_type=vt, error="", error_line=0)
 
+    if ekind == "set":
+        define el_codes: List<String> as empty List<String>
+        define elem_t: String as "unknown"
+        for each c in expr.children:
+            define c_res: ExprResult as transpile_expr(c, symbols, records, functions)
+            if length of string c_res.error > 0:
+                return c_res
+            append c_res.code to el_codes
+            if elem_t == "unknown":
+                set elem_t to c_res.inferred_type
+        if elem_t == "unknown":
+            set elem_t to "Int"
+        return ExprResult(code="_meme_builtins.set([" + join_comma(el_codes) + "])", inferred_type="Set<" + elem_t + ">", error="", error_line=0)
+
     if ekind == "list":
         define el_codes: List<String> as empty List<String>
         define elem_t: String as "unknown"
@@ -1547,6 +1561,8 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
         define lt: String as l_res.inferred_type
         define rt: String as r_res.inferred_type
 
+        if op == "//":
+            return ExprResult(code="_meme_int_div(" + l_res.code + ", " + r_res.code + ")", inferred_type="Int", error="", error_line=0)
         if op == "/":
             if lt == "Int" and rt == "Int":
                 return ExprResult(code="_meme_int_div(" + l_res.code + ", " + r_res.code + ")", inferred_type="Int", error="", error_line=0)
