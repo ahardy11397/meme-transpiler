@@ -46,7 +46,7 @@ function is_python_keyword(name: String) -> Bool:
     return false
 
 function py_ident(name: String) -> String:
-    if is_python_keyword(name):
+    if is_python_keyword(name) or (name starts with "_meme_"):
         return "meme_" + name
     return name
 
@@ -65,6 +65,7 @@ record ProcessUsage:
     uses_terminal_size: Bool
     uses_read_key: Bool
     uses_sleep_ms: Bool
+    uses_math_helpers: Bool
 
 record PyJsonDecodeResult:
     val_expr: String
@@ -196,6 +197,7 @@ function scan_node_process_usage(node: Node, u: ProcessUsage) -> ProcessUsage:
     define u_ts: Bool as u.uses_terminal_size
     define u_rk: Bool as u.uses_read_key
     define u_slp: Bool as u.uses_sleep_ms
+    define u_math: Bool as u.uses_math_helpers
     define nkind: String as node.kind
     if nkind == "type":
         if not has_pr and type_mentions_name(node.value, "ProcessResult"):
@@ -247,6 +249,8 @@ function scan_node_process_usage(node: Node, u: ProcessUsage) -> ProcessUsage:
             set u_ts to true
         else if node.value == "read_key":
             set u_rk to true
+        else if node.value == "int_of":
+            set u_math to true
         else if node.value == "read_line_opt":
             set u_rl to true
         else if node.value starts with "read ":
@@ -263,7 +267,10 @@ function scan_node_process_usage(node: Node, u: ProcessUsage) -> ProcessUsage:
         set u_raw to true
     else if nkind == "sleep_ms":
         set u_slp to true
-    define cur: ProcessUsage as ProcessUsage(has_process_result=has_pr, uses_run_cmd=u_cmd, uses_run_inter=u_inter, uses_cur_dir=u_cur, uses_chg_dir=u_chg, uses_set_env=u_env, uses_rl_opt=u_rl, uses_input=u_inp, has_terminal_size=has_ts, uses_raw_mode=u_raw, uses_is_terminal=u_itty, uses_terminal_size=u_ts, uses_read_key=u_rk, uses_sleep_ms=u_slp)
+    else if nkind == "call" and is_math_builtin_name(node.value):
+        if node.value != "sin" and node.value != "cos" and node.value != "tanh" and node.value != "atan2":
+            set u_math to true
+    define cur: ProcessUsage as ProcessUsage(has_process_result=has_pr, uses_run_cmd=u_cmd, uses_run_inter=u_inter, uses_cur_dir=u_cur, uses_chg_dir=u_chg, uses_set_env=u_env, uses_rl_opt=u_rl, uses_input=u_inp, has_terminal_size=has_ts, uses_raw_mode=u_raw, uses_is_terminal=u_itty, uses_terminal_size=u_ts, uses_read_key=u_rk, uses_sleep_ms=u_slp, uses_math_helpers=u_math)
     if node.child is not nothing:
         set cur to scan_node_process_usage(value of node.child, cur)
     for each ch in node.children:
@@ -1147,6 +1154,119 @@ function get_py_terminal_helpers(use_raw_mode: Bool, use_is_terminal: Bool, use_
         append "" to lines
     return lines
 
+function get_py_math_helpers() -> List<String>:
+    define lines: List<String> as empty List<String>
+    append "def _meme_check_i64(r: float, name: str) -> int:" to lines
+    append "    if not _meme_math.isfinite(r) or r < -9223372036854775808.0 or r >= 9223372036854775808.0:" to lines
+    append "        _meme_builtins.print(f'Error: {name} requires finite value in Int range')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    return _meme_builtins.int(r)" to lines
+    append "def _meme_int_of(x: float) -> int:" to lines
+    append "    return _meme_check_i64(x, 'int of')" to lines
+    append "def _meme_floor(x: float) -> int:" to lines
+    append "    if not _meme_math.isfinite(x) or x < -9223372036854775808.0 or x >= 9223372036854775808.0:" to lines
+    append "        _meme_builtins.print('Error: floor requires finite value in Int range')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    return _meme_check_i64(_meme_builtins.float(_meme_math.floor(x)), 'floor')" to lines
+    append "def _meme_ceil(x: float) -> int:" to lines
+    append "    if not _meme_math.isfinite(x) or x < -9223372036854775808.0 or x >= 9223372036854775808.0:" to lines
+    append "        _meme_builtins.print('Error: ceil requires finite value in Int range')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    return _meme_check_i64(_meme_builtins.float(_meme_math.ceil(x)), 'ceil')" to lines
+    append "def _meme_round(x: float) -> int:" to lines
+    append "    if not _meme_math.isfinite(x) or x < -9223372036854775808.0 or x >= 9223372036854775808.0:" to lines
+    append "        _meme_builtins.print('Error: round requires finite value in Int range')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    _ax = _meme_builtins.abs(x)" to lines
+    append "    _f = _meme_builtins.float(_meme_math.floor(_ax))" to lines
+    append "    _r = _f + 1.0 if (_ax - _f) >= 0.5 else _f" to lines
+    append "    if x < 0.0:" to lines
+    append "        _r = -_r" to lines
+    append "    return _meme_check_i64(_r, 'round')" to lines
+    append "def _meme_abs_int(x: int) -> int:" to lines
+    append "    if x == -9223372036854775808:" to lines
+    append "        _meme_builtins.print('Error: integer overflow in abs')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    return -x if x < 0 else x" to lines
+    append "def _meme_min_float(a: float, b: float) -> float:" to lines
+    append "    if _meme_math.isnan(a):" to lines
+    append "        return a" to lines
+    append "    if _meme_math.isnan(b):" to lines
+    append "        return b" to lines
+    append "    if a == 0.0 and b == 0.0:" to lines
+    append "        return a if _meme_math.copysign(1.0, a) < 0.0 else b" to lines
+    append "    return a if a < b else b" to lines
+    append "def _meme_max_float(a: float, b: float) -> float:" to lines
+    append "    if _meme_math.isnan(a):" to lines
+    append "        return a" to lines
+    append "    if _meme_math.isnan(b):" to lines
+    append "        return b" to lines
+    append "    if a == 0.0 and b == 0.0:" to lines
+    append "        return b if _meme_math.copysign(1.0, a) < 0.0 else a" to lines
+    append "    return a if a > b else b" to lines
+    append "def _meme_clamp_int(x: int, lo: int, hi: int) -> int:" to lines
+    append "    if lo > hi:" to lines
+    append "        _meme_builtins.print('Error: clamp requires low <= high')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    if x < lo:" to lines
+    append "        return lo" to lines
+    append "    if x > hi:" to lines
+    append "        return hi" to lines
+    append "    return x" to lines
+    append "def _meme_clamp_float(x: float, lo: float, hi: float) -> float:" to lines
+    append "    if _meme_math.isnan(lo) or _meme_math.isnan(hi) or lo > hi:" to lines
+    append "        _meme_builtins.print('Error: clamp requires low <= high')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    if x < lo:" to lines
+    append "        return lo" to lines
+    append "    if x > hi:" to lines
+    append "        return hi" to lines
+    append "    return x" to lines
+    append "def _meme_sqrt(x: float) -> float:" to lines
+    append "    if _meme_math.isnan(x) or x < 0.0:" to lines
+    append "        _meme_builtins.print('Error: sqrt requires non-negative value')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    return _meme_math.sqrt(x)" to lines
+    append "def _meme_log(x: float) -> float:" to lines
+    append "    if _meme_math.isnan(x) or x <= 0.0:" to lines
+    append "        _meme_builtins.print('Error: log requires positive value')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    return _meme_math.log(x)" to lines
+    append "def _meme_pow(a: float, b: float) -> float:" to lines
+    append "    if _meme_math.isnan(a) or _meme_math.isnan(b) or (a == 0.0 and b < 0.0) or (a < 0.0 and (_meme_math.isinf(b) or _meme_math.floor(b) != b)):" to lines
+    append "        _meme_builtins.print('Error: pow domain or range error')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    try:" to lines
+    append "        _r = _meme_math.pow(a, b)" to lines
+    append "    except (_meme_builtins.OverflowError, _meme_builtins.ValueError):" to lines
+    append "        _meme_builtins.print('Error: pow domain or range error')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    if not _meme_math.isfinite(_r):" to lines
+    append "        _meme_builtins.print('Error: pow domain or range error')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    return _r" to lines
+    append "def _meme_exp(x: float) -> float:" to lines
+    append "    if _meme_math.isnan(x):" to lines
+    append "        _meme_builtins.print('Error: exp overflow or domain error')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    try:" to lines
+    append "        _r = _meme_math.exp(x)" to lines
+    append "    except _meme_builtins.OverflowError:" to lines
+    append "        _meme_builtins.print('Error: exp overflow or domain error')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    if not _meme_math.isfinite(_r):" to lines
+    append "        _meme_builtins.print('Error: exp overflow or domain error')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    return _r" to lines
+    append "def _meme_hypot(a: float, b: float) -> float:" to lines
+    append "    _r = _meme_math.hypot(a, b)" to lines
+    append "    if not _meme_math.isfinite(_r):" to lines
+    append "        _meme_builtins.print('Error: hypot overflow')" to lines
+    append "        raise _meme_builtins.SystemExit(1)" to lines
+    append "    return _r" to lines
+    append "" to lines
+    return lines
+
 function emit_py_json_decode_val(val_var: String, ft: String, indent: String, tag: String) -> PyJsonDecodeResult:
     define out: List<String> as empty List<String>
     if ft == "Int":
@@ -1480,6 +1600,44 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
 
     if ekind == "call":
         define fn_name: String as expr.value
+        if is_math_builtin_name(fn_name):
+            define m_codes: List<String> as empty List<String>
+            define m_types: List<String> as empty List<String>
+            for each a in expr.children:
+                define a_res: ExprResult as transpile_expr(a, symbols, records, functions)
+                if length of string a_res.error > 0:
+                    return a_res
+                append a_res.code to m_codes
+                append a_res.inferred_type to m_types
+            define t0: String as "Float"
+            if length of m_types > 0:
+                set t0 to m_types[0]
+            if fn_name == "abs" and length of m_codes == 1:
+                if t0 == "Int":
+                    return ExprResult(code="_meme_abs_int(" + m_codes[0] + ")", inferred_type="Int", error="", error_line=0)
+                return ExprResult(code="_meme_builtins.abs(" + m_codes[0] + ")", inferred_type="Float", error="", error_line=0)
+            if (fn_name == "min" or fn_name == "max") and length of m_codes == 2:
+                if t0 == "Int":
+                    return ExprResult(code="_meme_builtins." + fn_name + "(" + m_codes[0] + ", " + m_codes[1] + ")", inferred_type="Int", error="", error_line=0)
+                return ExprResult(code="_meme_" + fn_name + "_float(" + m_codes[0] + ", " + m_codes[1] + ")", inferred_type="Float", error="", error_line=0)
+            if fn_name == "clamp" and length of m_codes == 3:
+                define sfx: String as "float"
+                define ret_cl: String as "Float"
+                if t0 == "Int":
+                    set sfx to "int"
+                    set ret_cl to "Int"
+                return ExprResult(code="_meme_clamp_" + sfx + "(" + m_codes[0] + ", " + m_codes[1] + ", " + m_codes[2] + ")", inferred_type=ret_cl, error="", error_line=0)
+            if (fn_name == "floor" or fn_name == "ceil" or fn_name == "round") and length of m_codes == 1:
+                return ExprResult(code="_meme_" + fn_name + "(" + m_codes[0] + ")", inferred_type="Int", error="", error_line=0)
+            if (fn_name == "sqrt" or fn_name == "log" or fn_name == "exp") and length of m_codes == 1:
+                return ExprResult(code="_meme_" + fn_name + "(" + m_codes[0] + ")", inferred_type="Float", error="", error_line=0)
+            if (fn_name == "pow" or fn_name == "hypot") and length of m_codes == 2:
+                return ExprResult(code="_meme_" + fn_name + "(" + m_codes[0] + ", " + m_codes[1] + ")", inferred_type="Float", error="", error_line=0)
+            if (fn_name == "tanh" or fn_name == "sin" or fn_name == "cos") and length of m_codes == 1:
+                return ExprResult(code="_meme_math." + fn_name + "(" + m_codes[0] + ")", inferred_type="Float", error="", error_line=0)
+            if fn_name == "atan2" and length of m_codes == 2:
+                return ExprResult(code="_meme_math.atan2(" + m_codes[0] + ", " + m_codes[1] + ")", inferred_type="Float", error="", error_line=0)
+            return ExprResult(code="", inferred_type="unknown", error="invalid math builtin call: " + fn_name, error_line=expr.line)
         define arg_codes: List<String> as empty List<String>
         for each a in expr.children:
             define a_res: ExprResult as transpile_expr(a, symbols, records, functions)
@@ -1850,6 +2008,15 @@ function transpile_expr(expr: Node, symbols: List<VarSymbol>, records: List<Reco
             if length of string t_res.error > 0:
                 return t_res
             return ExprResult(code="_meme_builtins.float(" + t_res.code + ")", inferred_type="Float", error="", error_line=0)
+        if bname == "int_of":
+            if expr.child is nothing:
+                return ExprResult(code="0", inferred_type="Int", error="", error_line=0)
+            define t_res: ExprResult as transpile_expr(value of expr.child, symbols, records, functions)
+            if length of string t_res.error > 0:
+                return t_res
+            return ExprResult(code="_meme_int_of(" + t_res.code + ")", inferred_type="Int", error="", error_line=0)
+        if bname == "math_pi":
+            return ExprResult(code="_meme_math.pi", inferred_type="Float", error="", error_line=0)
         if bname == "split":
             if length of expr.children < 2:
                 return ExprResult(code="[]", inferred_type="List<String>", error="", error_line=0)
@@ -2692,7 +2859,7 @@ function transpile_file_to_result(path: String) -> TranspileResult:
         if length of string mod_col.error > 0:
             return TranspileResult(python_source="", used_modules=used_modules, error=mod_col.error, error_line=mod_col.error_line)
 
-    define p_usage: ProcessUsage as ProcessUsage(has_process_result=false, uses_run_cmd=false, uses_run_inter=false, uses_cur_dir=false, uses_chg_dir=false, uses_set_env=false, uses_rl_opt=false, uses_input=false, has_terminal_size=false, uses_raw_mode=false, uses_is_terminal=false, uses_terminal_size=false, uses_read_key=false, uses_sleep_ms=false)
+    define p_usage: ProcessUsage as ProcessUsage(has_process_result=false, uses_run_cmd=false, uses_run_inter=false, uses_cur_dir=false, uses_chg_dir=false, uses_set_env=false, uses_rl_opt=false, uses_input=false, has_terminal_size=false, uses_raw_mode=false, uses_is_terminal=false, uses_terminal_size=false, uses_read_key=false, uses_sleep_ms=false, uses_math_helpers=false)
     for each m_root in mod_col.roots:
         set p_usage to scan_node_process_usage(m_root, p_usage)
     set p_usage to scan_node_process_usage(root, p_usage)
@@ -2780,6 +2947,9 @@ function transpile_file_to_result(path: String) -> TranspileResult:
             append l to out_lines
     for each l in get_py_terminal_helpers(p_usage.uses_raw_mode, p_usage.uses_is_terminal, p_usage.uses_terminal_size, p_usage.uses_read_key, p_usage.uses_sleep_ms):
         append l to out_lines
+    if p_usage.uses_math_helpers:
+        for each l in get_py_math_helpers():
+            append l to out_lines
 
     # Generate main()
     append "def main() -> None:" to out_lines
